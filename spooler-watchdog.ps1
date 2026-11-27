@@ -11,8 +11,8 @@ repo นี้เป็น public: ไฟล์นี้ไม่มีรหั
   -Uninstall  : ถอด task (rollback ทั้งฟลีต = ตั้ง $SpoolerWatchdogMode = "uninstall" ใน ssjmuk-task.ps1)
   -Probe      : task เรียก (logon / ตื่นจาก sleep / ทุก 30 นาที) ตรวจแล้วกู้ หรือบันทึกอย่างเดียว ตาม ramp
   -Check      : ตรวจอย่างเดียว ไม่แก้เครื่อง ไม่เขียน event (ไม่ต้อง admin)
-ramp: $EnforceAll = $false -> กู้จริงเฉพาะเครื่องที่ System log มี Spooler ค้าง/crash ใน $HistoryDays วัน
-  เครื่องอื่นบันทึก event 4100 อย่างเดียว ; ขั้นถัดไปเปลี่ยน $EnforceAll = $true
+ramp: $EnforceAll = $true (27 พ.ย. 2569) -> กู้จริงทุกเครื่อง ; ช่วง log-only 19-27 พ.ย. ไม่มีเครื่องไหนถูกตัดสินว่าค้างผิด
+  ย้อนกลับ = $false -> กู้จริงเฉพาะเครื่องที่ System log มี Spooler ค้าง/crash ใน $HistoryDays วัน ที่เหลือ event 4100 อย่างเดียว
 event (Application, source SSJMUK-SpoolerWatchdog):
   4100 Warning ค้าง (log-only) / 4101 Warning ค้างแล้วกู้สำเร็จ / 4102 Error กู้ไม่สำเร็จ (Wazuh 60602 level 9)
   / 4103 Warning ค้างแต่ restart เกินโควตา / 4104 Information spooler หยุดอยู่ -> start ให้
@@ -33,7 +33,7 @@ $TaskVersion        = 'v1 2026-11-19'
 $EventSource        = 'SSJMUK-SpoolerWatchdog'
 $StatePath          = 'HKLM:\SOFTWARE\SSJMUK\SpoolerWatchdog'
 $LogPath            = Join-Path $PSScriptRoot 'logs\spooler-watchdog.log'
-$EnforceAll         = $false
+$EnforceAll         = $true
 $HistoryDays        = 30
 # kill ซ้ำไม่จบถ้าค้างทันทีหลัง start -> หยุดที่ 3 ครั้ง / 6 ชม. แล้วปล่อยให้ event 4103 บอกคน
 $MaxRestarts        = 3

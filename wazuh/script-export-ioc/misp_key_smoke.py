@@ -29,6 +29,8 @@ KEY_FILE = os.environ.get("MISP_API_KEY_FILE", "/etc/misp-export/wazuh-export.SE
 # MDO-MOPH owns the ThreatFox events (the feed scheduler user moved to org 51 on 5 Aug 2026)
 EXPECT_ORG = "51"
 CDB_LISTS = ("/var/ossec/etc/lists/misp_ip-dst", "/var/ossec/etc/lists/blacklist-ip")
+# Same window as refresh.sh --days 300 (both list exports filter on attribute_timestamp) -- change both together
+LIST_DAYS = 300
 IPV4 = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 results = []
@@ -96,23 +98,28 @@ def cdb_sample(s, base):
         mtime = int(os.path.getmtime(path))
         when = time.strftime("%m-%d %H:%M", time.localtime(mtime))
         # Filter on the event publish time (when MISP took it in): attribute timestamps are ThreatFox's own and
-        # run up to ~25h before the 07:35 fetch, so comparing them with the list mtime gives false misses
+        # run up to ~25h before the 07:35 fetch, so comparing them with the list mtime gives false misses.
+        # attribute_timestamp too: a republished old OSINT event (27 Nov 2026: ev 938/1051/1106, 484-725d) has
+        # attributes the export drops on purpose -> 44/50 false FAIL while ThreatFox itself was 44/44
         r = req(s, "POST", f"{base}/attributes/restSearch", 60, json={
             "type": "ip-dst|port", "to_ids": 1, "publish_timestamp": [mtime - 4 * 86400, mtime - 900],
-            "limit": 50, "returnFormat": "json"})
+            "attribute_timestamp": f"{LIST_DAYS}d", "limit": 50, "returnFormat": "json"})
         got = attrs(r)
         if got is None:
             check(f"ThreatFox sample in {name}", False, f"http={r.status_code}")
             continue
-        ips = [a["value"].split("|")[0] for a in got]
-        ips = [ip for ip in ips if IPV4.match(ip)]
-        if not ips:
+        got = [a for a in got if IPV4.match(a["value"].split("|")[0])]
+        if not got:
             print(f"SKIP ThreatFox sample in {name}: nothing published in the 4 days before {when}")
             continue
         ev = sorted(int(a["event_id"]) for a in got)
-        hit = sum(ip in keys for ip in ips)
-        check(f"ThreatFox sample in {name}", hit * 10 >= len(ips) * 9,
-              f"{hit}/{len(ips)} ev={ev[0]}-{ev[-1]} list={when}")
+        miss = [a for a in got if a["value"].split("|")[0] not in keys]
+        ok = (len(got) - len(miss)) * 10 >= len(got) * 9
+        check(f"ThreatFox sample in {name}", ok, f"{len(got) - len(miss)}/{len(got)} ev={ev[0]}-{ev[-1]} list={when}")
+        # Not FAIL/SUMMARY-prefixed: the probe state keeps only those, a manual run shows which IoC to chase
+        for a in [] if ok else miss[:6]:
+            age = (time.time() - int(a["timestamp"])) / 86400
+            print(f"  MISS {a['value'].split('|')[0]} ev={a['event_id']} attr_age={age:.0f}d")
 
 
 def run(s, base, args):

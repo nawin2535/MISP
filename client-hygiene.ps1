@@ -1,0 +1,435 @@
+﻿<#
+client-hygiene.ps1 - Step 11 ของ ssjmuk-task.ps1 (SYSTEM ทุกวัน 10:00) ดูแลเครื่องลูกข่าย 3 เรื่อง
+repo นี้เป็น public: ไม่มีรหัส / IP / ชื่อเครื่อง ; เป้ารายเครื่องใช้ agent ID (คำแรกของ client.keys) เท่านั้น
+
+1. browser   Chrome / Edge แบบติดตั้งทั้งเครื่อง ต่ำกว่า KEV ($ChromeMin / $EdgeMin) -> สั่ง updater ทำงานทันที
+             (ผู้ใช้ส่วนใหญ่ไม่เคยเปิด Help > About) ; มีรุ่นใหม่รอ restart browser อยู่แล้ว (new_chrome.exe) = ไม่สั่งซ้ำ
+             policy / service / task ที่ปิด updater: log อย่างเดียว จนถึง $BrowserFixFrom แล้วแก้เฉพาะเครื่องที่ยังต่ำกว่า KEV
+2. wu        posture Windows Update ทุกเครื่อง = log อย่างเดียว ; agent ใน $WuFixAgents ตั้งแต่ $WuFixFrom (pilot):
+             export .reg -> ลบ NoAutoUpdate -> service Disabled เป็น Manual -> UsoClient StartScan
+3. proxyware agent ใน $ProxywareAgents: dfir Verify -> RESIDUE = Triage (ครั้งเดียว) -> remove -Apply -Unattended -> Verify
+             สคริปต์ชุดเดียวกับคู่มือ (โฟลเดอร์ pup/ ของ repo นี้) pin SHA256 ; CLEAN = จด marker แล้วตรวจซ้ำทุก $PxRecheckDays วัน
+ไฟล์ที่ SYSTEM รัน / backup / หลักฐาน อยู่ใต้ Program Files\SSJMUK (ผู้ใช้ทั่วไปเขียนไม่ได้)
+  ไม่ใช้ C:\CSOC-DFIR แบบรันมือ: โฟลเดอร์ใต้ C:\ ผู้ใช้ทุกคนแก้ได้ = สลับสคริปต์ก่อน SYSTEM รันได้
+output ASCII อย่างเดียว: ssjmuk-task อ่าน stdout ด้วย codepage ของเครื่อง ; บรรทัด SUMMARY ขึ้นการ์ด Discord (มี WARN = ไอคอนเตือน)
+-Check = อ่านอย่างเดียว: ไม่แก้เครื่อง ไม่สั่ง updater ไม่โหลดไฟล์ (ทดสอบ / admin ดูผล)
+exit: 0 = จบ (รวมกรณีมี WARN) ; 100 = error ภายใน (บรรทัดขึ้นต้น FAIL)
+#>
+param(
+    [switch]$Check,
+    [string]$FileServerBase,
+    [string]$GitHubBase,
+    [string]$AgentId,                                                  # ทดสอบเท่านั้น: แทนค่าจาก client.keys
+    [string]$RegRoot = 'HKLM:\SOFTWARE',                               # ทดสอบเท่านั้น: HKCU:\Software\<smoke>
+    [string]$StateDir = (Join-Path $env:ProgramFiles 'SSJMUK'),        # ทดสอบเท่านั้น
+    [string]$LogPath,
+    [datetime]$Today = (Get-Date).Date                                 # ทดสอบเท่านั้น
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $LogPath) { $LogPath = Join-Path $PSScriptRoot 'logs\client-hygiene.log' }
+$HygieneVersion  = 'v1 2026-11-27'
+# KEV CVE-2026-125350 (0-optimize-claude/radar/advisories.json ของ CSOC) ; KEV ตัวถัดไป = แก้ 2 ค่านี้
+$ChromeMin       = [version]'157.0.8103.50'
+$EdgeMin         = [version]'157.0.0.0'
+$BrowserFixFrom  = [datetime]'2026-12-01'
+# pilot: Win11 22631.2715 แบบ PC 3 เครื่อง ; 080 / 113 = เครื่องเคส stealer ไม่ใช้เป็น pilot
+$WuFixAgents     = @('030', '086', '087')
+$WuFixFrom       = [datetime]'2026-12-01'
+# Bright Data SDK: 036 (proxyware เคส ต.ค. 2569 ซ้ำ) / 063 (110012 พ.ย. 2569)
+$ProxywareAgents = @('036', '063')
+$PxRecheckDays   = 7
+# = proxyware-SHA256SUMS.txt ของคู่มือใน repo CSOC (proxyware v1.1 2569-11-27) ; test เทียบ 3 ทาง
+$PxPins = [ordered]@{
+    'pup-common.ps1'       = '47F1AF31C3CD63D5C860BB5A1339C9B03782E4CF55FF033853361313CF8BEA9E'
+    'proxyware-common.ps1' = 'C86C609831936A0D6BA4BADF9981CEA3DEDB3884DA123293BBA9D2B87F0E297F'
+    'proxyware-dfir.ps1'   = '408F658229ECDDE178F4F84CAD5693465433AA095C37679C4F2DEA238394E8D5'
+    'proxyware-remove.ps1' = '157ECB8B56D448896AD63567B29C06F8664DF0D73ED42ACC7C400C8CA49F05AD'
+}
+$StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
+$Inv      = [Globalization.CultureInfo]::InvariantCulture
+# service / task / updater / UsoClient แตะเฉพาะตอนรันจริง (RegRoot = HKLM) ; test ใช้ HKCU แตะแค่ registry ทดสอบ
+$script:Live  = ($RegRoot -like 'HKLM:*') -and -not $Check
+$script:Warn  = New-Object System.Collections.Generic.List[string]
+$script:Parts = New-Object System.Collections.Generic.List[string]
+$script:Svc   = @()
+
+$Browsers = @(
+    @{ Name = 'chrome'; Min = $ChromeMin; Guid = '{8A69D345-D564-463C-AFF1-A69D9E530F96}'; PolicyKey = 'Policies\Google\Update'
+       Exe = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe")
+       UserExe = 'AppData\Local\Google\Chrome\Application\chrome.exe'
+       Svc = '^(gupdate|gupdatem|GoogleUpdater(Internal)?Service)'; Task = '^(GoogleUpdateTaskMachine|GoogleUpdaterTaskSystem)' }
+    @{ Name = 'edge'; Min = $EdgeMin; Guid = '{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'; PolicyKey = 'Policies\Microsoft\EdgeUpdate'
+       Exe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+       UserExe = $null
+       Svc = '^(edgeupdate|edgeupdatem)$'; Task = '^MicrosoftEdgeUpdateTaskMachine' }
+)
+
+function Write-HyLog([string]$Msg) {
+    try {
+        $dir = Split-Path $LogPath
+        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 512KB) { Move-Item $LogPath "$LogPath.1" -Force }
+        Add-Content -Path $LogPath -Value ('[{0}] {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv), $Msg) -Encoding UTF8
+    } catch { }
+}
+
+function Add-HyWarn([string]$Tag) {
+    if (-not $script:Warn.Contains($Tag)) { $script:Warn.Add($Tag) }
+    Write-HyLog "WARN $Tag"
+}
+
+# อ่านแค่คำแรก (agent ID) ห้าม log ทั้งบรรทัด: คำท้ายคือ key ของ agent
+function Get-AgentId([string]$Path = (Join-Path ${env:ProgramFiles(x86)} 'ossec-agent\client.keys')) {
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $first = Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction SilentlyContinue
+    if ("$first" -match '^\s*(\d{3,})\s') { return $Matches[1] }
+    ''
+}
+
+function Get-RegValue([string]$Key, [string]$Name) {
+    $p = Get-ItemProperty -LiteralPath $Key -Name $Name -ErrorAction SilentlyContinue
+    if ($p) { return $p.$Name }
+    $null
+}
+
+function Get-State([string]$Name) { Get-RegValue $StateKey $Name }
+
+function Set-State([string]$Name, [string]$Value) {
+    if (-not (Test-Path -LiteralPath $StateKey)) { New-Item -Path $StateKey -Force | Out-Null }
+    New-ItemProperty -LiteralPath $StateKey -Name $Name -Value $Value -PropertyType String -Force | Out-Null
+}
+
+function Get-ExeVersion([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    try { return [version]("$((Get-Item -LiteralPath $Path).VersionInfo.ProductVersion)".Trim()) } catch { return $null }
+}
+
+function Get-SvcMode([string]$Name) {
+    $s = $script:Svc | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    if ($s) { return "$($s.StartMode)" }
+    'none'
+}
+
+function Backup-RegKey([string]$Key, [string]$Tag) {
+    $dir = Join-Path $StateDir 'hygiene-bck'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $f = Join-Path $dir ('{0}_{1}.reg' -f $Tag, (Get-Date).ToString('yyyyMMdd_HHmmss', $Inv))
+    $rk = $Key -replace '^HKLM:\\', 'HKLM\' -replace '^HKCU:\\', 'HKCU\'
+    $null = & reg.exe export $rk $f /y 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "reg export failed ($LASTEXITCODE) $rk" }
+    Write-HyLog "backup $rk -> $f"
+}
+
+# ---------------------------------------------------------------- 1. browser
+function Get-PolicyBlocks($B) {
+    $k = Join-Path $RegRoot $B.PolicyKey
+    $out = @()
+    # Update{GUID} ของแอปชนะ UpdateDefault ; 0 = ปิดอัปเดต, 2 = อัปเดตเมื่อผู้ใช้กดเองเท่านั้น (updater ตามรอบไม่ทำ)
+    $app = Get-RegValue $k ('Update' + $B.Guid)
+    $eff = if ($null -ne $app) { $app } else { Get-RegValue $k 'UpdateDefault' }
+    if ($null -ne $eff -and [int]$eff -in 0, 2) { $out += "policy:Update=$eff" }
+    $per = Get-RegValue $k 'AutoUpdateCheckPeriodMinutes'
+    if ($null -ne $per -and [int]$per -eq 0) { $out += 'policy:CheckPeriod=0' }
+    if ($null -ne (Get-RegValue $k ('TargetVersionPrefix' + $B.Guid))) { $out += 'policy:TargetVersionPrefix' }
+    $out
+}
+
+function Get-UpdaterBlocks($B) {
+    $out = @($script:Svc | Where-Object { $_.Name -match $B.Svc -and "$($_.StartMode)" -eq 'Disabled' } | ForEach-Object { "svc:$($_.Name)" })
+    $out += @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match $B.Task -and "$($_.State)" -eq 'Disabled' } |
+        ForEach-Object { "task:$($_.TaskName)" })
+    $out
+}
+
+function Get-BrowserState($B) {
+    $exe = @($B.Exe | Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -First 1
+    $st = [ordered]@{ Exe = $exe; Version = $null; Pending = $null; Stale = $false; Blocks = @() }
+    if ($exe) {
+        $st.Version = Get-ExeVersion $exe
+        # Chrome / Edge ที่เปิดค้างตอนอัปเดต: รุ่นใหม่รอเป็น new_<exe> จนผู้ใช้ปิด browser
+        $st.Pending = Get-ExeVersion (Join-Path (Split-Path $exe) ('new_' + (Split-Path $exe -Leaf)))
+        $eff = if ($st.Pending -and $st.Pending -gt $st.Version) { $st.Pending } else { $st.Version }
+        $st.Stale = [bool]($eff -and $eff -lt $B.Min)
+        if ($st.Stale) { $st.Blocks = @(Get-PolicyBlocks $B) + @(Get-UpdaterBlocks $B) }
+    }
+    [pscustomobject]$st
+}
+
+# Chrome แบบติดตั้งรายผู้ใช้ (AppData): updater ของผู้ใช้คนนั้นต้องทำเอง SYSTEM สั่งแทนไม่ได้ -> นับให้คนเห็น
+function Get-UserStaleCount($B) {
+    if (-not $B.UserExe) { return 0 }
+    $n = 0
+    foreach ($d in @(Get-ChildItem -LiteralPath (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue)) {
+        $v = Get-ExeVersion (Join-Path $d.FullName $B.UserExe)
+        if ($v -and $v -lt $B.Min) { $n++ }
+    }
+    $n
+}
+
+function Format-Blocks($Blocks) {
+    $pol = @($Blocks | Where-Object { $_ -like 'policy:*' } | ForEach-Object { $_.Substring(7) })
+    $nSvc = @($Blocks | Where-Object { $_ -like 'svc:*' }).Count
+    $nTask = @($Blocks | Where-Object { $_ -like 'task:*' }).Count
+    $p = @($pol)
+    if ($nSvc) { $p += "svc-off:$nSvc" }
+    if ($nTask) { $p += "task-off:$nTask" }
+    '[' + ($p -join ',') + ']'
+}
+
+function Repair-BrowserPolicy($B, $Blocks) {
+    $k = Join-Path $RegRoot $B.PolicyKey
+    $pol = @($Blocks | Where-Object { $_ -like 'policy:*' })
+    if (-not $pol.Count) { return }
+    Backup-RegKey $k "$($B.Name)-policy"
+    # ตั้ง Update{GUID}=1 (อนุญาตเฉพาะ browser ตัวนี้) แทนลบ UpdateDefault: แอปอื่นของ vendor คงตามที่เครื่องตั้งไว้
+    if ($pol -match '^policy:Update=') { New-ItemProperty -LiteralPath $k -Name ('Update' + $B.Guid) -Value 1 -PropertyType DWord -Force | Out-Null }
+    if ($pol -contains 'policy:CheckPeriod=0') { Remove-ItemProperty -LiteralPath $k -Name 'AutoUpdateCheckPeriodMinutes' }
+    # ตรึงรุ่นอาจตั้งใจ (ระบบที่ต้องใช้รุ่นเก่า) -> ไม่แตะ ให้คนตัดสิน
+    if ($pol -contains 'policy:TargetVersionPrefix') { Add-HyWarn "$($B.Name)-version-pinned" }
+    Write-HyLog "$($B.Name) policy fixed: $($pol -join ',')"
+}
+
+function Repair-BrowserUpdater($Blocks) {
+    if (-not $script:Live) { return }
+    foreach ($s in @($Blocks | Where-Object { $_ -like 'svc:*' })) {
+        Set-Service -Name $s.Substring(4) -StartupType Manual
+        Write-HyLog "$s Disabled -> Manual"
+    }
+    foreach ($t in @($Blocks | Where-Object { $_ -like 'task:*' })) {
+        Get-ScheduledTask -TaskName $t.Substring(5) | Enable-ScheduledTask | Out-Null
+        Write-HyLog "$t enabled"
+    }
+}
+
+# รอไม่เกิน $WaitSec แล้วปล่อยทำต่อเบื้องหลัง: ไม่ kill เพราะตัดกลางการติดตั้ง browser พังได้
+function Start-BrowserUpdater($B, [int]$WaitSec = 300) {
+    if ($B.Name -eq 'chrome') {
+        $new = @(Get-ChildItem -Path "${env:ProgramFiles(x86)}\Google\GoogleUpdater\*\updater.exe", "$env:ProgramFiles\Google\GoogleUpdater\*\updater.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { Get-ExeVersion $_.FullName } -Descending | Select-Object -First 1)
+        if ($new) { $exe = $new[0].FullName; $arg = '--wake --system' }
+        else { $exe = "${env:ProgramFiles(x86)}\Google\Update\GoogleUpdate.exe"; $arg = '/ua /installsource scheduler' }
+    } else { $exe = "${env:ProgramFiles(x86)}\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe"; $arg = '/ua /installsource scheduler' }
+    if (-not (Test-Path -LiteralPath $exe)) { Add-HyWarn "$($B.Name)-no-updater"; return 'no-updater' }
+    if (-not $script:Live) { return 'would-trigger' }
+    $p = Start-Process -FilePath $exe -ArgumentList $arg -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    Write-HyLog "$($B.Name) updater started: $(Split-Path $exe -Leaf) $arg"
+    if ($p.WaitForExit($WaitSec * 1000)) { return "exit$($p.ExitCode)" }
+    'running'
+}
+
+function Invoke-Browser($B) {
+    $st = Get-BrowserState $B
+    $u = Get-UserStaleCount $B
+    $user = if ($u) { " user-stale=$u" } else { '' }
+    if ($u) { Add-HyWarn "$($B.Name)-user-install-stale" }
+    if (-not $st.Exe) { $script:Parts.Add("$($B.Name)=none$user"); return }
+    $ver = "$($st.Version)"
+    if ($st.Pending -and $st.Pending -gt $st.Version) { $ver += ">$($st.Pending)" }
+    if (-not $st.Stale) { $script:Parts.Add("$($B.Name)=$ver ok$user"); return }
+    $act = 'stale'
+    if ($st.Blocks.Count) {
+        $blk = Format-Blocks $st.Blocks
+        if ($Today -ge $BrowserFixFrom -and -not $Check) {
+            Repair-BrowserPolicy $B $st.Blocks
+            Repair-BrowserUpdater $st.Blocks
+            $act += " fixed$blk"
+        } else {
+            $act += " blocked$blk"
+            Add-HyWarn "$($B.Name)-updater-blocked"
+        }
+    }
+    if ($Check) { $act += ' would-trigger' } else { $act += ' trigger=' + (Start-BrowserUpdater $B) }
+    $script:Parts.Add("$($B.Name)=$ver $act$user")
+}
+
+# ---------------------------------------------------------------- 2. Windows Update
+function Get-WuState {
+    $wu = Join-Path $RegRoot 'Policies\Microsoft\Windows\WindowsUpdate'
+    $au = Join-Path $wu 'AU'
+    # Local GPO (Registry.pol, UTF-16) ที่มี NoAutoUpdate จะเขียนค่ากลับเองตอน policy refresh
+    $pol = Join-Path $env:windir 'System32\GroupPolicy\Machine\Registry.pol'
+    $polText = if (Test-Path -LiteralPath $pol) { [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($pol)) } else { '' }
+    [pscustomobject]@{
+        NoAutoUpdate = Get-RegValue $au 'NoAutoUpdate'
+        UseWUServer  = Get-RegValue $au 'UseWUServer'
+        NoWuAccess   = Get-RegValue $wu 'DisableWindowsUpdateAccess'
+        Wuauserv     = Get-SvcMode 'wuauserv'
+        UsoSvc       = Get-SvcMode 'UsoSvc'
+        GpoNoAuto    = $polText -match 'NoAutoUpdate'
+    }
+}
+
+function Test-WuBlocked($W) {
+    ($null -ne $W.NoAutoUpdate -and [int]$W.NoAutoUpdate -ne 0) -or $W.Wuauserv -eq 'Disabled' -or $W.UsoSvc -eq 'Disabled'
+}
+
+function Repair-Wu($W) {
+    $wu = Join-Path $RegRoot 'Policies\Microsoft\Windows\WindowsUpdate'
+    if ($null -ne $W.NoAutoUpdate -and [int]$W.NoAutoUpdate -ne 0) {
+        Backup-RegKey $wu 'wu-policy'
+        Remove-ItemProperty -LiteralPath (Join-Path $wu 'AU') -Name 'NoAutoUpdate'
+        Write-HyLog 'NoAutoUpdate removed'
+    }
+    if ($W.GpoNoAuto) { Add-HyWarn 'wu-local-gpo-NoAutoUpdate' }
+    if (-not $script:Live) { return }
+    foreach ($n in 'wuauserv', 'UsoSvc') {
+        if ((Get-SvcMode $n) -eq 'Disabled') { Set-Service -Name $n -StartupType Manual; Write-HyLog "service $n Disabled -> Manual" }
+    }
+    $uso = Join-Path $env:windir 'System32\UsoClient.exe'
+    if (Test-Path -LiteralPath $uso) { Start-Process -FilePath $uso -ArgumentList 'StartScan' -WindowStyle Hidden; Write-HyLog 'UsoClient StartScan' }
+}
+
+function Invoke-Wu {
+    $w = Get-WuState
+    $nau = if ($null -eq $w.NoAutoUpdate) { '-' } else { "$($w.NoAutoUpdate)" }
+    $txt = 'nau={0} wuauserv={1} uso={2} gpo={3}' -f $nau, $w.Wuauserv, $w.UsoSvc, $(if ($w.GpoNoAuto) { 'yes' } else { 'no' })
+    if ("$($w.UseWUServer)" -eq '1') { $txt += ' wsus=1' }
+    if ("$($w.NoWuAccess)" -eq '1') { $txt += ' noaccess=1' }
+    $act = ''
+    if ($script:AgentId -in $WuFixAgents) {
+        $bad = Test-WuBlocked $w
+        if ($bad -and (Get-State 'WuFixed')) { Add-HyWarn 'wu-block-returned' }
+        if ($Today -lt $WuFixFrom) { $act = ' pilot-from=' + $WuFixFrom.ToString('yyyy-MM-dd', $Inv) }
+        elseif (-not $bad) { $act = ' pilot-ok' }
+        elseif ($Check) { $act = ' would-fix' }
+        else {
+            Repair-Wu $w
+            Set-State 'WuFixed' $Today.ToString('yyyy-MM-dd', $Inv)
+            $act = ' fixed'
+        }
+    }
+    $script:Parts.Add("wu[$txt$act]")
+}
+
+# ---------------------------------------------------------------- 3. proxyware (รายเครื่อง)
+# Program Files สืบทอดสิทธิ์ Users = อ่าน/รันเท่านั้น ; reparse point = มีคนเตรียมทางเบี่ยงไว้ -> ไม่ใช้
+function Initialize-SecureDir([string]$Dir) {
+    foreach ($d in @((Split-Path $Dir), $Dir)) {
+        if (Test-Path -LiteralPath $d) {
+            if ((Get-Item -LiteralPath $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "reparse point: $d" }
+        } else { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    }
+}
+
+function Save-PinnedFile([string]$Rel, [string]$Dst, [string]$Sha) {
+    $srcs = @()
+    if ($FileServerBase -and $FileServerBase -notmatch '<host>') { $srcs += , @("$FileServerBase/$Rel", 10) }
+    if ($GitHubBase) { $srcs += , @("$GitHubBase/$Rel", 60) }
+    $tmp = "$Dst.tmp"
+    $ProgressPreference = 'SilentlyContinue'
+    foreach ($s in $srcs) {
+        try {
+            Invoke-WebRequest -Uri $s[0] -OutFile $tmp -UseBasicParsing -TimeoutSec $s[1]
+            $h = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+            if ($h -eq $Sha) { Move-Item -LiteralPath $tmp -Destination $Dst -Force; Write-HyLog "fetched $Rel"; return $true }
+            Write-HyLog "hash mismatch $Rel from $($s[0]) : $h"
+        } catch { Write-HyLog "fetch fail $Rel from $($s[0]) : $($_.Exception.Message)" }
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    $false
+}
+
+function Get-PxTools([string]$Dir) {
+    Initialize-SecureDir $Dir
+    foreach ($f in $PxPins.Keys) {
+        $dst = Join-Path $Dir $f
+        if ((Test-Path -LiteralPath $dst) -and (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq $PxPins[$f]) { continue }
+        if (-not (Save-PinnedFile "pup/$f" $dst $PxPins[$f])) { return $false }
+    }
+    $true
+}
+
+# process ลูกทุกตัวมีเพดานเวลา: ค้าง (เช่นตัวถอนเปิดหน้าต่างรอคลิก) แล้ว kill ; task หลักไม่ค้างข้ามวัน
+function Invoke-PxChild([string]$Script, [string]$ArgLine, [int]$TimeoutSec) {
+    $ps = Join-Path $PSHOME 'powershell.exe'
+    $al = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}' -f $Script, $ArgLine
+    Write-HyLog "run $(Split-Path $Script -Leaf) $ArgLine"
+    $p = Start-Process -FilePath $ps -ArgumentList $al -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        try { $p.Kill() } catch { }
+        Write-HyLog "timeout $(Split-Path $Script -Leaf) after $TimeoutSec s (killed)"
+        return -1
+    }
+    Write-HyLog "exit $(Split-Path $Script -Leaf) = $($p.ExitCode)"
+    [int]$p.ExitCode
+}
+
+# สรุปของ proxyware-remove อยู่ใน case-timeline.log (ส่วน summary เป็น ASCII ; stdout เป็นภาษาไทย อ่านผ่าน codepage ไม่ได้)
+function Get-PxRemoveSummary([string]$CaseDir) {
+    $tl = Join-Path $CaseDir 'case-timeline.log'
+    if (-not (Test-Path -LiteralPath $tl)) { return 'no-timeline' }
+    $l = @(Get-Content -LiteralPath $tl -Encoding UTF8 | Where-Object { $_ -match 'pxremove-APPLY' }) | Select-Object -Last 1
+    if ("$l" -match '(done=\d+) (fail=\d+)') { return "$($Matches[1]) $($Matches[2])" }
+    'no-summary'
+}
+
+function Invoke-Proxyware {
+    if ($script:AgentId -notin $ProxywareAgents) { return }
+    $last = Get-State 'ProxywareClean'
+    if ($last -and ($Today - [datetime]::ParseExact($last, 'yyyy-MM-dd', $Inv)).TotalDays -lt $PxRecheckDays) {
+        $script:Parts.Add("px=clean($last)"); return
+    }
+    if ($Check) { $script:Parts.Add('px=would-run'); return }
+    $tools = Join-Path $StateDir 'pxtools'
+    $case = Join-Path $StateDir 'pxcase'
+    if (-not (Get-PxTools $tools)) { Add-HyWarn 'px-download'; $script:Parts.Add('px=download-failed'); return }
+    $dfir = Join-Path $tools 'proxyware-dfir.ps1'
+    $out = "-OutDir `"$case`""
+    $v = Invoke-PxChild $dfir "-Mode Verify -WatchSeconds 0 $out" 600
+    if ($v -eq 0) { Set-State 'ProxywareClean' $Today.ToString('yyyy-MM-dd', $Inv); $script:Parts.Add('px=CLEAN'); return }
+    if ($v -ne 3) { Add-HyWarn "px-verify-exit$v"; $script:Parts.Add("px=verify-exit$v"); return }
+    # หลักฐานก่อนลบ (sample / IoC / network) เก็บครั้งเดียว ; รอบถัดไปที่ยังเหลือคือกวาดซ้ำหลัง reboot
+    if (-not (Get-State 'ProxywareTriage')) {
+        $null = Invoke-PxChild $dfir "-Mode Triage -WatchSeconds 60 $out" 900
+        Set-State 'ProxywareTriage' $Today.ToString('yyyy-MM-dd', $Inv)
+    }
+    $r = Invoke-PxChild (Join-Path $tools 'proxyware-remove.ps1') "-Apply -Unattended $out" 1800
+    $sum = Get-PxRemoveSummary (Join-Path $case $env:COMPUTERNAME)
+    $v2 = Invoke-PxChild $dfir "-Mode Verify -WatchSeconds 30 $out" 600
+    if ($v2 -eq 0) {
+        Set-State 'ProxywareClean' $Today.ToString('yyyy-MM-dd', $Inv)
+        $script:Parts.Add("px=removed($sum) CLEAN")
+    } else {
+        # ไฟล์ถูกล็อกจนกว่าจะ reboot = ปกติ ; รอบ 10:00 หลังเปิดเครื่องใหม่กวาดซ้ำเอง
+        Add-HyWarn 'px-residue'
+        $script:Parts.Add("px=RESIDUE($sum) remove-exit$r verify-exit$v2")
+    }
+}
+
+# ---------------------------------------------------------------- main
+function Format-Summary {
+    $id = if ($script:AgentId) { $script:AgentId } else { '?' }
+    $s = 'SUMMARY {0} id={1} {2}' -f $HygieneVersion.Split(' ')[0], $id, ($script:Parts -join ' ')
+    if ($script:Warn.Count) { $s += ' WARN ' + ($script:Warn -join ',') }
+    $s
+}
+
+function Invoke-Main {
+    $script:AgentId = if ($AgentId) { $AgentId } else { Get-AgentId }
+    $script:Svc = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Write-HyLog "start $HygieneVersion id=$script:AgentId check=$Check live=$script:Live"
+    # แต่ละส่วนล้มแยกกัน: error ของส่วนหนึ่งไม่หยุดอีกส่วน
+    foreach ($b in $Browsers) {
+        try { Invoke-Browser $b } catch { Add-HyWarn "$($b.Name)-error"; Write-HyLog "$($b.Name) error: $($_.Exception.Message)" }
+    }
+    try { Invoke-Wu } catch { Add-HyWarn 'wu-error'; Write-HyLog "wu error: $($_.Exception.Message)" }
+    try { Invoke-Proxyware } catch { Add-HyWarn 'px-error'; Write-HyLog "px error: $($_.Exception.Message)" }
+    $s = Format-Summary
+    Write-HyLog $s
+    $s
+}
+
+# dot-source (test) = โหลดฟังก์ชันอย่างเดียว
+if ($MyInvocation.InvocationName -eq '.') { return }
+try {
+    Invoke-Main
+    exit 0
+} catch {
+    'FAIL ' + $_.Exception.Message
+    exit 100
+}
+# EOF-SENTINEL-SSJMUK

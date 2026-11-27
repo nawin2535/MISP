@@ -1,0 +1,2 @@
+# pup/ ถูก pin SHA256 ใน client-hygiene.ps1 : เก็บ / checkout byte ตรง (ไม่แปลง LF <-> CRLF)
+pup/** -text

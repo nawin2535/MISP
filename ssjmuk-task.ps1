@@ -40,6 +40,10 @@ $VncMsiRelPath = "vnc/tightvnc-2.8.85-gpl-setup-64bit.msi"
 # "install" = ลง/อัปเดต task ; "uninstall" = ถอด task ทั้งฟลีต (rollback) ; ramp อยู่ใน spooler-watchdog.ps1 ($EnforceAll)
 $SpoolerWatchdogMode = "install"
 
+# Step 11: client-hygiene.ps1 - Chrome/Edge updater, posture Windows Update, ถอน proxyware รายเครื่อง
+# ramp / วันที่ / agent เป้าหมาย อยู่ในไฟล์นั้น ; "off" = ข้ามทั้ง step (rollback ทั้งฟลีต)
+$ClientHygieneMode = "on"
+
 # Scripts to download from GitHub before execution
 $ScriptsToDownload = @(
     @{
@@ -72,6 +76,9 @@ $script:VncInfo = $null
 
 # Step 10: SUMMARY ของ spooler-watchdog.ps1 (สถานะ task, mode, สถิติ 24 ชม. ; มี WARN = ไอคอนเตือน)
 $script:SpoolerInfo = $null
+
+# Step 11: SUMMARY ของ client-hygiene.ps1 (browser / wu / px ; มี WARN = ไอคอนเตือน)
+$script:HygieneInfo = $null
 
 # Jitter ที่ launcher (run-ssjmuk-task.bat) สุ่มได้ - อ่านจาก last_jitter.txt เพื่อ log + Discord
 $script:JitterInfo = $null
@@ -154,6 +161,10 @@ function Send-DiscordSummary {
         if ($_.Name -eq "Step10-SpoolerWatchdog" -and $script:SpoolerInfo) {
             if ($_.Success -and $script:SpoolerInfo -match 'WARN') { $line = "$iconWarn $($_.Name) $req" }
             $line += " [$script:SpoolerInfo]"
+        }
+        if ($_.Name -eq "Step11-ClientHygiene" -and $script:HygieneInfo) {
+            if ($_.Success -and $script:HygieneInfo -match 'WARN') { $line = "$iconWarn $($_.Name) $req" }
+            $line += " [$script:HygieneInfo]"
         }
         $line
     }
@@ -1390,6 +1401,41 @@ function Invoke-Step10-SpoolerWatchdog {
     Write-Log "Step 10 exit $code : $script:SpoolerInfo" "ERROR"
     return $false
 }
+
+function Invoke-Step11-ClientHygiene {
+    Write-Log "========================================" "INFO"
+    Write-Log "Step 11: client hygiene ($ClientHygieneMode)" "INFO"
+    Write-Log "========================================" "INFO"
+
+    if ($ClientHygieneMode -ne "on") {
+        $script:HygieneInfo = "skip: mode $ClientHygieneMode"
+        return $true
+    }
+    $chPath = Join-Path $ScriptPath "client-hygiene.ps1"
+    $scriptItem = @{
+        RelPath = "client-hygiene.ps1"; TargetPath = $chPath
+        MinBytes = 2000; EndMarker = '# EOF-SENTINEL-SSJMUK'; IsPowerShell = $true
+    }
+    if (-not (Invoke-AtomicGroupUpdate -GroupName "client-hygiene" -Items @($scriptItem))) {
+        $script:HygieneInfo = "download failed"
+        return $false
+    }
+
+    # client-hygiene โหลดไฟล์เสริม (pup/) เองเฉพาะเครื่องเป้าหมาย จาก source เดียวกับ step อื่น + ตรวจ SHA256
+    $hyArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $chPath, '-GitHubBase', $GitHubBaseUrl)
+    if ($FileServerBaseUrl) { $hyArgs += @('-FileServerBase', $FileServerBaseUrl) }
+    $out  = & powershell.exe @hyArgs 2>&1
+    $code = $LASTEXITCODE
+    foreach ($l in $out) { Write-Log "  hygiene: $l" "INFO" }
+    $last = $out | Where-Object { "$_" -match '^(SUMMARY|FAIL )' } | Select-Object -Last 1
+    $script:HygieneInfo = if ($last) { "$last" } else { "exit $code" }
+    if ($code -eq 0) {
+        Write-Log "Step 11 completed: $script:HygieneInfo" "SUCCESS"
+        return $true
+    }
+    Write-Log "Step 11 exit $code : $script:HygieneInfo" "ERROR"
+    return $false
+}
 #endregion
 
 #region Main Execution
@@ -1495,6 +1541,11 @@ try {
         $Step10Result = Invoke-Step10-SpoolerWatchdog
         $ScriptResults.Add(@{ Name = "Step10-SpoolerWatchdog"; Success = $Step10Result; Required = $false })
         if (-not $Step10Result) { Write-Log "Step 10 failed (non-critical)" "WARNING" }
+
+        # Step 11
+        $Step11Result = Invoke-Step11-ClientHygiene
+        $ScriptResults.Add(@{ Name = "Step11-ClientHygiene"; Success = $Step11Result; Required = $false })
+        if (-not $Step11Result) { Write-Log "Step 11 failed (non-critical)" "WARNING" }
     }
 
     # Summary log

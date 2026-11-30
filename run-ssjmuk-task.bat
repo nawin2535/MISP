@@ -33,6 +33,14 @@ set PS_SCRIPT=%SCRIPT_DIR%ssjmuk-task.ps1
 set MAX_RETRIES=5
 set RETRY_DELAY=10
 
+REM RUNAS-BEGIN
+REM SYSTEM (scheduled task) has nobody to press a key: pause would hang the task until ExecutionTimeLimit (default 72h)
+REM and MultipleInstances IgnoreNew would skip the next daily runs. Full paths: cwd is this folder and cmd searches cwd first.
+set "RUN_AS_SYSTEM="
+"%SystemRoot%\System32\whoami.exe" /user | "%SystemRoot%\System32\find.exe" /i "S-1-5-18" >nul 2>&1
+if not errorlevel 1 set "RUN_AS_SYSTEM=1"
+REM RUNAS-END
+
 REM ============================================================================
 REM SELF-UPDATE: Download latest version of this script from GitHub
 REM ============================================================================
@@ -51,15 +59,15 @@ if %ERRORLEVEL% EQU 0 (
     if errorlevel 1 (
         echo UPDATE FOUND: Re-launching updated script...
         REM สร้าง helper bat เพื่อ overwrite แล้ว re-launch
-        set UPDATER=%TEMP%\ssjmuk-updater.bat
+        REM Updater lives in this locked folder, not TEMP: for SYSTEM that is C:\Windows\Temp where users can pre-create this name.
         (
             echo @echo off
             echo timeout /t 2 /nobreak ^>nul
             echo copy /y "%SELF_NEW%" "%SELF_CURRENT%" ^>nul
             echo del "%SELF_NEW%"
             echo start "" cmd.exe /c "%SELF_CURRENT%"
-        ) > "%TEMP%\ssjmuk-updater.bat"
-        start "" cmd.exe /c "%TEMP%\ssjmuk-updater.bat"
+        ) > "%SCRIPT_DIR%ssjmuk-updater.bat"
+        start "" cmd.exe /c "%SCRIPT_DIR%ssjmuk-updater.bat"
         exit /b
     ) else (
         echo SUCCESS: Script is already up to date
@@ -89,7 +97,7 @@ if not exist "%SCRIPT_DIR%" (
     mkdir "%SCRIPT_DIR%" 2>nul
     if errorlevel 1 (
         echo ERROR: Cannot create directory %SCRIPT_DIR%
-        pause
+        if not defined RUN_AS_SYSTEM pause
         exit /b 1
     )
 )
@@ -97,17 +105,24 @@ if not exist "%SCRIPT_DIR%" (
 REM ACL-BEGIN
 REM ASCII only in this block. ACEs with parentheses live in variables read as !X! so (OI)(CI) cannot close the if-block.
 REM No goto/label: this file is LF and cmd can miss labels in LF files.
+REM Lock only a folder named install-sysmon: run from a drive root, ACL_DIR would be "C:" = the current directory
+REM and "C:\*" /reset /T would rewrite the whole drive ; run from Desktop/Downloads it would lock the user out.
+REM Grant before /inheritance:r so the folder is never left without an ACE if one call fails.
 set "ACL_DIR=%SCRIPT_DIR:~0,-1%"
 set "ACE_SYS=*S-1-5-18:(OI)(CI)F"
 set "ACE_ADM=*S-1-5-32-544:(OI)(CI)F"
 set "ACE_USR=*S-1-5-32-545:(OI)(CI)RX"
-if exist "%SCRIPT_DIR%.git\" (
-    echo SKIP: dev working copy [.git] - permissions unchanged
-) else (
-    icacls "!ACL_DIR!" /inheritance:r /grant:r "!ACE_SYS!" "!ACE_ADM!" "!ACE_USR!" >nul 2>&1
-    icacls "!ACL_DIR!" /remove:g *S-1-5-11 >nul 2>&1
-    icacls "!ACL_DIR!\*" /reset /T /C /Q >nul 2>&1
-    icacls "!ACL_DIR!" /setowner *S-1-5-32-544 /T /C /Q >nul 2>&1
+set "ACL_MODE=other"
+if /i "!ACL_DIR:~-15!"=="\install-sysmon" set "ACL_MODE=lock"
+if exist "%SCRIPT_DIR%.git\" set "ACL_MODE=dev"
+if "!ACL_MODE!"=="dev" echo SKIP: dev working copy [.git] - permissions unchanged
+if "!ACL_MODE!"=="other" echo SKIP: folder is not install-sysmon - permissions unchanged
+if "!ACL_MODE!"=="lock" (
+    "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /grant:r "!ACE_SYS!" "!ACE_ADM!" "!ACE_USR!" >nul 2>&1
+    "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /inheritance:r >nul 2>&1
+    "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /remove:g *S-1-5-11 >nul 2>&1
+    "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!\*" /reset /T /C /Q >nul 2>&1
+    "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /setowner *S-1-5-32-544 /T /C /Q >nul 2>&1
     echo SUCCESS: Permissions locked - SYSTEM/Administrators F, Users RX
 )
 REM ACL-END
@@ -125,7 +140,7 @@ if errorlevel 1 (
     echo ERROR: Still no write permission to %SCRIPT_DIR% after auto-fix
     echo Please contact your system administrator
     echo ============================================================================
-    pause
+    if not defined RUN_AS_SYSTEM pause
     exit /b 1
 ) else (
     del "%SCRIPT_DIR%write_test.tmp" >nul 2>&1
@@ -149,7 +164,7 @@ if %ERRORLEVEL% NEQ 0 (
     echo ============================================================================
     echo ERROR: Failed to download ssjmuk-task.ps1 from all sources file server + GitHub
     echo ============================================================================
-    pause
+    if not defined RUN_AS_SYSTEM pause
     exit /b 1
 )
 echo.
@@ -160,7 +175,7 @@ echo.
 
 if not exist "%PS_SCRIPT%" (
     echo ERROR: Script file not found: %PS_SCRIPT%
-    pause
+    if not defined RUN_AS_SYSTEM pause
     exit /b 1
 )
 

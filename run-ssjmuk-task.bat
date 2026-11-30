@@ -75,9 +75,15 @@ echo ===========================================================================
 echo.
 
 REM ============================================================================
-REM AUTO-FIX PERMISSION: Grant Everyone full access (ไม่ขึ้นกับ %USERNAME%)
+REM LOCK PERMISSION: SYSTEM / Administrators แก้ได้ ; Users อ่าน+รันอย่างเดียว
+REM โฟลเดอร์นี้มีสคริปต์ที่ SYSTEM รัน (task 10:00 + spooler watchdog ทุก 30 นาที) -> ผู้ใช้แก้ได้ = ยกสิทธิ์เป็น SYSTEM
+REM เดิม grant Users F แต่ "%SCRIPT_DIR%" ลงท้าย \ ทำให้ icacls ล้มเงียบทุกรอบ ; ที่เขียนได้จริง = Authenticated Users:(M)
+REM สืบทอดจาก C:\ -> ตัดการสืบทอด + ใช้ SID (ไม่ขึ้นกับภาษา Windows) + reset ไฟล์ข้างใน + owner เป็น Administrators
+REM ข้ามโฟลเดอร์ที่มี .git (working copy ของ admin แก้แบบไม่ elevate ; บัญชี admin ยก UAC เองได้อยู่แล้ว)
+REM ท่อน ACL-BEGIN..END เป็น ASCII ล้วน: cmd ที่ codepage 65001 อ่านบรรทัดภาษาไทยแล้วเลื่อนตำแหน่งผิด (smoke 30 พ.ย. 69)
+REM smoke: repo CSOC vnc-helpdesk\tests\test-launcher-acl.ps1 (รันบรรทัดระหว่าง ACL-BEGIN / ACL-END กับโฟลเดอร์ทดสอบ)
 REM ============================================================================
-echo Checking and fixing permissions for %SCRIPT_DIR%...
+echo Locking permissions for %SCRIPT_DIR%...
 
 if not exist "%SCRIPT_DIR%" (
     mkdir "%SCRIPT_DIR%" 2>nul
@@ -88,15 +94,26 @@ if not exist "%SCRIPT_DIR%" (
     )
 )
 
-REM ใช้ BUILTIN\Users แทน %USERNAME% เพื่อให้ครอบคลุมทุก user
-REM และ /grant:r เพื่อ replace permission เดิมที่อาจ deny อยู่
-icacls "%SCRIPT_DIR%" /grant:r "BUILTIN\Users:(OI)(CI)F" /T >nul 2>&1
-icacls "%SCRIPT_DIR%" /grant:r "NT AUTHORITY\Authenticated Users:(OI)(CI)F" /T >nul 2>&1
+REM ACL-BEGIN
+REM ASCII only in this block. ACEs with parentheses live in variables read as !X! so (OI)(CI) cannot close the if-block.
+REM No goto/label: this file is LF and cmd can miss labels in LF files.
+set "ACL_DIR=%SCRIPT_DIR:~0,-1%"
+set "ACE_SYS=*S-1-5-18:(OI)(CI)F"
+set "ACE_ADM=*S-1-5-32-544:(OI)(CI)F"
+set "ACE_USR=*S-1-5-32-545:(OI)(CI)RX"
+if exist "%SCRIPT_DIR%.git\" (
+    echo SKIP: dev working copy [.git] - permissions unchanged
+) else (
+    icacls "!ACL_DIR!" /inheritance:r /grant:r "!ACE_SYS!" "!ACE_ADM!" "!ACE_USR!" >nul 2>&1
+    icacls "!ACL_DIR!" /remove:g *S-1-5-11 >nul 2>&1
+    icacls "!ACL_DIR!\*" /reset /T /C /Q >nul 2>&1
+    icacls "!ACL_DIR!" /setowner *S-1-5-32-544 /T /C /Q >nul 2>&1
+    echo SUCCESS: Permissions locked - SYSTEM/Administrators F, Users RX
+)
+REM ACL-END
 
 REM ลบ read-only attribute ของทุกไฟล์ใน folder
 attrib -R "%SCRIPT_DIR%*.*" /S >nul 2>&1
-
-echo SUCCESS: Permissions fixed
 
 REM ============================================================================
 REM PRE-FLIGHT CHECK: Verify directory is writable

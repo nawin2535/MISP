@@ -123,6 +123,21 @@ function Write-Log {
 #endregion
 
 #region Discord
+# CARDLIMIT-BEGIN
+# Discord ปฏิเสธทั้งการ์ด (HTTP 400) ถ้า field value เกิน 1024 ตัว -> การ์ดของเครื่องที่มีปัญหา (บรรทัดยาว) หายเงียบ
+# ตัดท้ายรายบรรทัดก่อน 120 ตัว แล้วค่อยส่วนแบ่งเท่ากัน : icon + ชื่อ Step ยังครบทุกบรรทัด (FolderACL อยู่บรรทัดสุดท้าย)
+function Limit-CardFieldText([string[]]$Lines, [int]$Max = 1000) {
+    $n = [Math]::Max(1, $Lines.Count)
+    $text = $Lines -join "`n"
+    if ($text.Length -le $Max) { return $text }
+    foreach ($lm in @(120, [Math]::Max(40, [Math]::Floor(($Max - $n + 1) / $n)))) {
+        $text = ($Lines | ForEach-Object { if ($_.Length -gt $lm) { $_.Substring(0, $lm - 3) + '...' } else { $_ } }) -join "`n"
+        if ($text.Length -le $Max) { return $text }
+    }
+    return $text.Substring(0, $Max - 3) + '...'
+}
+# CARDLIMIT-END
+
 function Send-DiscordSummary {
     param(
         [Parameter(Mandatory=$true)]
@@ -240,7 +255,7 @@ function Send-DiscordSummary {
         },
         @{
             name   = "Step Results"
-            value  = ($SummaryLines -join "`n")
+            value  = (Limit-CardFieldText @($SummaryLines))
             inline = $false
         }
     )

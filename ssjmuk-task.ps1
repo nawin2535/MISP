@@ -166,6 +166,9 @@ function Send-DiscordSummary {
             if ($_.Success -and $script:HygieneInfo -match 'WARN') { $line = "$iconWarn $($_.Name) $req" }
             $line += " [$script:HygieneInfo]"
         }
+        if ($_.Name -eq "FolderACL" -and $script:FolderAclInfo) {
+            $line += " [$script:FolderAclInfo]"
+        }
         $line
     }
 
@@ -1436,6 +1439,86 @@ function Invoke-Step11-ClientHygiene {
     Write-Log "Step 11 exit $code : $script:HygieneInfo" "ERROR"
     return $false
 }
+
+# FOLDERACL-BEGIN
+# launcher ล็อกโฟลเดอร์ (ท่อน ACL-BEGIN ใน run-ssjmuk-task.bat) แต่ส่ง icacls ไป >nul -> การ์ดเป็นที่เดียวที่เห็นผลรายเครื่อง
+# alert Sysmon ของ icacls หายเมื่อคิว agent เต็ม (รอบ 1 ธ.ค. 2569 เห็น 24/48) ; การ์ดส่งตรงทาง webhook ไม่ผ่านคิว Wazuh
+# ตรวจตามความหมาย (ใครเขียนได้) ไม่เทียบ SDDL ตรงตัว : ลำดับ ACE / group ต่างกันได้ทุกเครื่อง
+# smoke: repo CSOC vnc-helpdesk\tests\test-task-folderacl.ps1 (ดึงท่อน FOLDERACL-BEGIN..END ไปทดสอบกับ SDDL ในหน่วยความจำ)
+$FolderAclAdminSids = @('S-1-5-18', 'S-1-5-32-544')
+# WriteData AppendData WriteEA DeleteChild WriteAttributes Delete WRITE_DAC WRITE_OWNER GENERIC_ALL GENERIC_WRITE
+$FolderAclWriteMask = [int64](0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000)
+
+function Get-FolderAclSidLabel([string]$Sid) {
+    switch ($Sid) {
+        'S-1-5-11'     { return 'AU' }
+        'S-1-5-32-545' { return 'BU' }
+        'S-1-1-0'      { return 'WD' }
+        'S-1-3-0'      { return 'CO' }
+        'S-1-5-4'      { return 'IU' }
+    }
+    # SID รายบุคคลไม่ขึ้นการ์ด
+    if ($Sid -like 'S-1-5-21-*') { return 'S-1-5-21-*' }
+    return $Sid
+}
+
+function Test-FolderAclSd($Sd, [bool]$IsRoot) {
+    $issues = @()
+    $owner = $Sd.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    # เจ้าของแก้ DACL ได้เสมอ -> ต้องเป็น SYSTEM / Administrators
+    if ($owner -notin $FolderAclAdminSids) { $issues += "owner $(Get-FolderAclSidLabel $owner)" }
+    if ($IsRoot -and -not $Sd.AreAccessRulesProtected) { $issues += 'inherits parent' }
+    foreach ($r in $Sd.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ("$($r.AccessControlType)" -ne 'Allow') { continue }
+        if ($r.IdentityReference.Value -in $FolderAclAdminSids) { continue }
+        if (([int64]$r.FileSystemRights -band $FolderAclWriteMask) -ne 0) {
+            $issues += "$(Get-FolderAclSidLabel $r.IdentityReference.Value) write"
+        }
+    }
+    @($issues | Select-Object -Unique)
+}
+
+function Get-FolderAclStatus([string]$Path, [int]$MaxItems = 3000) {
+    if (Test-Path -LiteralPath (Join-Path $Path '.git')) { return @{ Ok = $true; Info = 'skip: .git working copy' } }
+    try {
+        $rootIssues = @(Test-FolderAclSd (Get-Acl -LiteralPath $Path) $true)
+        $bad = 0; $first = ''; $n = 0
+        $base = $Path.TrimEnd('\').Length + 1
+        $queue = New-Object 'System.Collections.Generic.Queue[string]'
+        $queue.Enqueue($Path)
+        while ($queue.Count -gt 0 -and $n -lt $MaxItems) {
+            foreach ($i in @(Get-ChildItem -LiteralPath $queue.Dequeue() -Force -ErrorAction SilentlyContinue)) {
+                $n++
+                $iss = @(Test-FolderAclSd (Get-Acl -LiteralPath $i.FullName) $false)
+                if ($iss.Count) {
+                    $bad++
+                    if (-not $first) { $first = "$($i.FullName.Substring($base)): $($iss -join ', ')" }
+                }
+                # ไม่ตาม junction / symlink (วนซ้ำ หรือออกนอกโฟลเดอร์)
+                if ($i.PSIsContainer -and (([int]$i.Attributes -band 0x400) -eq 0)) { $queue.Enqueue($i.FullName) }
+                if ($n -ge $MaxItems) { break }
+            }
+        }
+        $cap = if ($n -ge $MaxItems) { '+' } else { '' }
+        if (-not $rootIssues.Count -and -not $bad) { return @{ Ok = $true; Info = "ok items=$n$cap" } }
+        $parts = @()
+        if ($rootIssues.Count) { $parts += "folder: $($rootIssues -join ', ')" }
+        if ($bad) { $parts += "$bad item(s) e.g. $first" }
+        $info = "FAIL $($parts -join ' ; ')"
+        if ($info.Length -gt 180) { $info = $info.Substring(0, 180) + '...' }
+        return @{ Ok = $false; Info = $info }
+    } catch {
+        return @{ Ok = $false; Info = "FAIL check error: $($_.Exception.Message)" }
+    }
+}
+
+function Invoke-FolderAclCheck {
+    $r = Get-FolderAclStatus -Path $ScriptPath
+    $script:FolderAclInfo = $r.Info
+    if ($r.Ok) { Write-Log "FolderACL: $($r.Info)" "SUCCESS" } else { Write-Log "FolderACL: $($r.Info)" "ERROR" }
+    return [bool]$r.Ok
+}
+# FOLDERACL-END
 #endregion
 
 #region Main Execution
@@ -1547,6 +1630,10 @@ try {
         $ScriptResults.Add(@{ Name = "Step11-ClientHygiene"; Success = $Step11Result; Required = $false })
         if (-not $Step11Result) { Write-Log "Step 11 failed (non-critical)" "WARNING" }
     }
+
+    # ตรวจหลังทุก Step : ไฟล์ที่โหลดมารอบนี้ต้องสืบทอดสิทธิ์ที่ล็อกด้วย ; รันแม้ download ล้ม
+    $AclResult = Invoke-FolderAclCheck
+    $ScriptResults.Add(@{ Name = "FolderACL"; Success = $AclResult; Required = $false })
 
     # Summary log
     Write-Log "========================================" "INFO"

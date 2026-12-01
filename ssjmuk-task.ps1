@@ -28,8 +28,8 @@ $DiscordWebhookUrl = "https://discord.com/api/webhooks/1485825229547901110/tGVBh
 
 # Step 7: Wazuh Agent Upgrade Configuration
 # แก้ไขค่านี้เมื่อต้องการ upgrade เป็น version ใหม่
-$VersionWazuh  = "4.14.10"
-$URL_Download  = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.10-1.msi"
+$VersionWazuh  = "4.14.11"
+$URL_Download  = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.11-1.msi"
 
 # Step 9: VNC helpdesk - รหัส/IP/port/Targets มาจาก Wazuh shared (agent group) ไม่อยู่ใน repo public
 # ไม่มีไฟล์นี้ = ยังไม่เปิดใช้ -> ข้าม ; MSI pin SHA256 ใน deploy-vnc.ps1

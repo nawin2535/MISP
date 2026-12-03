@@ -182,6 +182,8 @@ function Send-DiscordSummary {
             $line += " [$script:HygieneInfo]"
         }
         if ($_.Name -eq "FolderACL" -and $script:FolderAclInfo) {
+            # ซ่อมสำเร็จ = ผ่านแต่ต้องเห็น (ค้นต้นเหตุรายเครื่อง)
+            if ($_.Success -and $script:FolderAclInfo -match '^repaired|old:') { $line = "$iconWarn $($_.Name) $req" }
             $line += " [$script:FolderAclInfo]"
         }
         $line
@@ -1527,11 +1529,127 @@ function Get-FolderAclStatus([string]$Path, [int]$MaxItems = 3000) {
     }
 }
 
+# ซ่อม (user อนุมัติ 3 ธ.ค. 2569): เครื่องที่ FAIL ตั้ง DACL ตรงตัวชุดเดียวกับ launcher (ท่อน ACL-BEGIN) แล้วตรวจซ้ำ
+# เขียนเฉพาะส่วน DACL (sections Access) ไม่ต้องใช้สิทธิ์เปลี่ยน owner ; owner + ลูกใช้ icacls แบบ launcher
+$FolderAclLockSddl = 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'
+
+function Repair-FolderAcl([string]$Path) {
+    $p = $Path.TrimEnd('\')
+    # guard เดียวกับ launcher: เฉพาะโฟลเดอร์ชื่อ install-sysmon ที่ไม่ใช่ root ของไดรฟ์ และไม่ใช่ working copy (.git)
+    if ((Split-Path -Leaf $p) -ne 'install-sysmon' -or $p.Length -le 3) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $p '.git')) { return $false }
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    # stderr ของ icacls (/C ข้ามไฟล์ที่ล็อก) ต้องไม่กลายเป็น exception เมื่อผู้เรียกตั้ง Stop
+    $ErrorActionPreference = 'Continue'
+    try {
+        $sd = Get-Acl -LiteralPath $p -ErrorAction Stop
+        $sd.SetSecurityDescriptorSddlForm($FolderAclLockSddl, [System.Security.AccessControl.AccessControlSections]::Access)
+        (Get-Item -LiteralPath $p -Force).SetAccessControl($sd)
+    } catch {
+        Write-Log "FolderACL repair: set DACL failed: $($_.Exception.Message)" "ERROR"
+        return $false
+    }
+    & $icacls "$p\*" /reset /T /C /Q 2>$null | Out-Null
+    & $icacls $p /setowner '*S-1-5-32-544' /T /C /Q 2>$null | Out-Null
+    return $true
+}
+
+# sha ย่อของ launcher ในการ์ด = นับเครื่องที่ยังใช้ launcher เก่าได้ทั้งฟลีต
+function Get-LauncherSha([string]$Bat) {
+    if (-not (Test-Path -LiteralPath $Bat)) { return 'none' }
+    try { return (Get-FileHash -LiteralPath $Bat -Algorithm SHA256).Hash.Substring(0, 8).ToLower() } catch { return 'err' }
+}
+
+# cmd ที่กำลังอ่าน launcher (ps1 อาจเป็นหลานของ cmd : launcher เก่าเรียกผ่าน download-ssjmuk-task.ps1)
+function Find-LauncherCmd {
+    $p = $PID
+    for ($i = 0; $i -lt 4; $i++) {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction SilentlyContinue
+        if (-not $me) { return $null }
+        $par = Get-CimInstance Win32_Process -Filter "ProcessId=$($me.ParentProcessId)" -ErrorAction SilentlyContinue
+        # PID ถูกใช้ซ้ำได้: แม่ต้องเกิดก่อนลูก
+        if (-not $par -or $par.CreationDate -gt $me.CreationDate) { return $null }
+        if ($par.Name -ieq 'cmd.exe' -and "$($par.CommandLine)" -match '(?i)([a-z]:\\[^"]*\\run-ssjmuk-task\.bat)') {
+            return @{ Pid = [int]$par.ProcessId; Bat = $Matches[1] }
+        }
+        $p = $par.ProcessId
+    }
+    return $null
+}
+
+# cmd อ่าน bat ตาม offset ขณะรัน -> ทับไฟล์ตอน cmd แม่ยังอยู่ = รันบรรทัดเพี้ยน ; updater รอ cmd แม่ (PID + ชื่อ) ปิดก่อน copy
+# รอสูงสุด ~15 นาที ; หมดเวลา = ไม่ copy (ไฟล์ .new ค้าง รอบหน้าทำใหม่) ; ห้ามใช้ powershell ลูก -> cmd ล้วน
+function New-LauncherSwapBat([int]$ParentPid, [string]$New, [string]$Bat) {
+    $sys = '%SystemRoot%\System32'
+    @(
+        '@echo off',
+        ('if not exist "{0}\tasklist.exe" exit /b 1' -f $sys),
+        'set "GONE="',
+        'for /L %%i in (1,1,180) do if not defined GONE (',
+        ('    "{0}\tasklist.exe" /fi "PID eq {1}" /fi "IMAGENAME eq cmd.exe" /nh | "{0}\find.exe" " {1} " >nul || set "GONE=1"' -f $sys, $ParentPid),
+        ('    if not defined GONE "{0}\PING.EXE" -n 6 127.0.0.1 >nul' -f $sys),
+        ')',
+        ('if defined GONE (copy /y "{0}" "{1}" >nul && del "{0}" >nul 2>&1)' -f $New, $Bat),
+        'del "%~f0" >nul 2>&1'
+    ) -join "`r`n"
+}
+
+# launcher รุ่นก่อนท่อน ACL (016 / 023 รุ่นก่อน 19 พ.ค. 2569) self-update ไม่สำเร็จ -> ps1 เปลี่ยนให้
+# เรียกหลังตรวจ ACL ผ่านเท่านั้น (ไฟล์ .new + updater ต้องอยู่ในโฟลเดอร์ที่ล็อกแล้ว)
+function Invoke-LauncherSwap([string]$Dir) {
+    $bat = Join-Path $Dir 'run-ssjmuk-task.bat'
+    if (-not (Test-Path -LiteralPath $bat)) { return '' }
+    if ([IO.File]::ReadAllText($bat) -match 'REM ACL-BEGIN') { return '' }
+    $c = Find-LauncherCmd
+    if (-not $c) { return 'old:no-parent-cmd' }
+    if ($c.Bat -ine $bat) { return 'old:other-path' }
+    $new = Join-Path $Dir 'run-ssjmuk-task.new.bat'
+    $tmp = Get-StagedDownload -RelPath 'run-ssjmuk-task.bat' -TargetPath $new -MinBytes 1000 -GitHubRetries 2
+    if (-not $tmp) { return 'old:fetch-fail' }
+    $txt = [IO.File]::ReadAllText($tmp)
+    if ($txt -notmatch 'REM ACL-BEGIN' -or $txt -notmatch 'REM ACL-END') {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        return 'old:bad-fetch'
+    }
+    Move-Item -LiteralPath $tmp -Destination $new -Force
+    $upd = Join-Path $Dir 'ssjmuk-launcher-swap.bat'
+    [IO.File]::WriteAllText($upd, (New-LauncherSwapBat -ParentPid $c.Pid -New $new -Bat $bat), [Text.Encoding]::ASCII)
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList '/c', ('"' + $upd + '"') -WindowStyle Hidden
+    Write-Log "Launcher swap staged: parent cmd $($c.Pid)" "WARNING"
+    return 'old:swap-staged'
+}
+
+# บรรทัดการ์ด: คำแรก = ผล (ok / repaired / FAIL / skip) ให้ discord-archive query.py --count นับ ; sha + ซ่อม ไว้ต้นบรรทัด
+# (CARDLIMIT ตัดบรรทัดที่ 120 ตัวเมื่อการ์ดยาว)
 function Invoke-FolderAclCheck {
+    $sha = Get-LauncherSha (Join-Path $ScriptPath 'run-ssjmuk-task.bat')
     $r = Get-FolderAclStatus -Path $ScriptPath
-    $script:FolderAclInfo = $r.Info
-    if ($r.Ok) { Write-Log "FolderACL: $($r.Info)" "SUCCESS" } else { Write-Log "FolderACL: $($r.Info)" "ERROR" }
-    return [bool]$r.Ok
+    $tag = ''; $detail = $r.Info
+    if ($r.Ok) {
+        $tag = if ($r.Info -like 'skip*') { 'skip' } else { 'ok' }
+        $detail = $r.Info -replace '^(skip|ok)\s*:?\s*', ''
+    } elseif ($r.Info -like 'FAIL check error*') {
+        $tag = 'FAIL'; $detail = $r.Info -replace '^FAIL\s*', ''
+    } else {
+        $was = $r.Info -replace '^FAIL\s*', ''
+        if (Repair-FolderAcl $ScriptPath) {
+            $r2 = Get-FolderAclStatus -Path $ScriptPath
+            if ($r2.Ok) { $tag = 'repaired'; $detail = "was: $was" }
+            else { $tag = 'FAIL'; $detail = "repair failed: $($r2.Info -replace '^FAIL\s*', '')" }
+        } else { $tag = 'FAIL'; $detail = "$was (no repair)" }
+    }
+    $swap = ''
+    if ($tag -in 'ok', 'repaired') {
+        try { $swap = Invoke-LauncherSwap $ScriptPath } catch { $swap = 'old:swap-error' }
+    }
+    $info = "$tag launcher=$sha"
+    if ($swap) { $info += " $swap" }
+    if ($detail) { $info += " $detail" }
+    if ($info.Length -gt 200) { $info = $info.Substring(0, 200) + '...' }
+    $script:FolderAclInfo = $info
+    $ok = $tag -in 'ok', 'skip', 'repaired'
+    if ($tag -eq 'ok' -or $tag -eq 'skip') { Write-Log "FolderACL: $info" "SUCCESS" } else { Write-Log "FolderACL: $info" $(if ($ok) { "WARNING" } else { "ERROR" }) }
+    return [bool]$ok
 }
 # FOLDERACL-END
 #endregion

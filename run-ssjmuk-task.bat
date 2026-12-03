@@ -112,6 +112,9 @@ set "ACL_DIR=%SCRIPT_DIR:~0,-1%"
 set "ACE_SYS=*S-1-5-18:(OI)(CI)F"
 set "ACE_ADM=*S-1-5-32-544:(OI)(CI)F"
 set "ACE_USR=*S-1-5-32-545:(OI)(CI)RX"
+REM Exact DACL (same SDDL as FOLDERACL in ssjmuk-task.ps1): icacls keeps other explicit ACEs such as a user grant.
+REM Writes the DACL section only (no owner privilege needed). icacls lines stay as fallback if PowerShell fails.
+set "ACL_PS=$d=$env:ACL_DIR; $a=Get-Acl -LiteralPath $d; $a.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)', 'Access'); (Get-Item -LiteralPath $d -Force).SetAccessControl($a)"
 set "ACL_MODE=other"
 if /i "!ACL_DIR:~-15!"=="\install-sysmon" set "ACL_MODE=lock"
 if exist "%SCRIPT_DIR%.git\" set "ACL_MODE=dev"
@@ -121,6 +124,7 @@ if "!ACL_MODE!"=="lock" (
     "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /grant:r "!ACE_SYS!" "!ACE_ADM!" "!ACE_USR!" >nul 2>&1
     "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /inheritance:r >nul 2>&1
     "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /remove:g *S-1-5-11 >nul 2>&1
+    "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "!ACL_PS!" >nul 2>&1
     "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!\*" /reset /T /C /Q >nul 2>&1
     "%SystemRoot%\System32\icacls.exe" "!ACL_DIR!" /setowner *S-1-5-32-544 /T /C /Q >nul 2>&1
     echo SUCCESS: Permissions locked - SYSTEM/Administrators F, Users RX

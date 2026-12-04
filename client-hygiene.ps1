@@ -22,13 +22,14 @@ param(
     [string]$AgentId,                                                  # ทดสอบเท่านั้น: แทนค่าจาก client.keys
     [string]$RegRoot = 'HKLM:\SOFTWARE',                               # ทดสอบเท่านั้น: HKCU:\Software\<smoke>
     [string]$StateDir = (Join-Path $env:ProgramFiles 'SSJMUK'),        # ทดสอบเท่านั้น
+    [string]$SvcRegRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services',   # ทดสอบเท่านั้น: HKCU:\Software\<smoke>\Services
     [string]$LogPath,
     [datetime]$Today = (Get-Date).Date                                 # ทดสอบเท่านั้น
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $LogPath) { $LogPath = Join-Path $PSScriptRoot 'logs\client-hygiene.log' }
-$HygieneVersion  = 'v1 2026-11-27'
+$HygieneVersion  = 'v1 2026-12-04'
 # KEV CVE-2026-125350 (0-optimize-claude/radar/advisories.json ของ CSOC) ; KEV ตัวถัดไป = แก้ 2 ค่านี้
 $ChromeMin       = [version]'157.0.8103.50'
 $EdgeMin         = [version]'157.0.0.0'
@@ -36,6 +37,10 @@ $BrowserFixFrom  = [datetime]'2026-12-01'
 # pilot: Win11 22631.2715 แบบ PC 3 เครื่อง ; 080 / 113 = เครื่องเคส stealer ไม่ใช้เป็น pilot
 $WuFixAgents     = @('030', '086', '087')
 $WuFixFrom       = [datetime]'2026-12-01'
+# เครื่องมือบล็อก update ล็อก key ของ service (pilot 4 ธ.ค. 2569: PAI ทุกกลุ่มรวม SYSTEM ได้แค่ KR -> Set-Service Access denied)
+# ตรวจทุกเครื่อง (log อย่างเดียว) ; คืนการสืบทอด ACL เฉพาะ pilot ; ชื่อย่อ = token svclock= ในการ์ด
+$WuSvcKeys       = [ordered]@{ wu = 'wuauserv'; medic = 'WaaSMedicSvc'; uso = 'UsoSvc' }
+$WuMedicStart    = $true   # pilot: WaaSMedicSvc Start 4 -> 3 (ค่าเริ่ม Windows ; มีผลหลัง restart)
 # Bright Data SDK: 036 (proxyware เคส ต.ค. 2569 ซ้ำ) / 063 (110012 พ.ย. 2569)
 $ProxywareAgents = @('036', '063')
 $PxRecheckDays   = 7
@@ -245,6 +250,65 @@ function Invoke-Browser($B) {
 }
 
 # ---------------------------------------------------------------- 2. Windows Update
+# ล็อก = SYSTEM ไม่มีสิทธิ์ SetValue ที่ตัว key หรือมี Deny เขียนให้ SY / BA / Everyone ; อ่าน ACL ไม่ได้ = ล็อก
+# Get-Acl -LiteralPath กับ registry ใน PS 5.1 = "Cannot find path" ทั้งที่ key มี -> อ่านผ่าน .NET (ต้องการแค่ READ_CONTROL)
+function Get-RegKeySd([string]$Key) {
+    $k = Open-RegKeyAcl $Key 'ReadPermissions'
+    if (-not $k) { return $null }
+    try { $k.GetAccessControl() } finally { $k.Close() }
+}
+
+function Test-SvcKeyLocked([string]$Key) {
+    if (-not (Test-Path -LiteralPath $Key)) { return $false }
+    try {
+        $allow = $false
+        foreach ($r in (Get-RegKeySd $Key).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ([int]$r.PropagationFlags -band 2) { continue }
+            $w = ([int64]$r.RegistryRights -band 0x2) -ne 0
+            $sid = $r.IdentityReference.Value
+            if ("$($r.AccessControlType)" -eq 'Deny') { if ($w -and $sid -in 'S-1-5-18', 'S-1-5-32-544', 'S-1-1-0') { return $true } }
+            elseif ($w -and $sid -eq 'S-1-5-18') { $allow = $true }
+        }
+        return -not $allow
+    } catch { return $true }
+}
+
+function Get-SvcLocks { @(foreach ($t in $WuSvcKeys.Keys) { if (Test-SvcKeyLocked (Join-Path $SvcRegRoot $WuSvcKeys[$t])) { $t } }) }
+
+function Open-RegKeyAcl([string]$Key, [string]$Rights = 'ChangePermissions, ReadPermissions') {
+    $hive, $sub = $Key -split ':\\', 2
+    $base = if ($hive -eq 'HKLM') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
+    # SetAccessControl ต้องการ handle แบบ writable (ReadWriteSubTree) แต่ขอสิทธิ์จริงแค่ $Rights
+    $chk = if ($Rights -match 'Change') { 'ReadWriteSubTree' } else { 'ReadSubTree' }
+    $base.OpenSubKey($sub, [Microsoft.Win32.RegistryKeyPermissionCheck]$chk, [System.Security.AccessControl.RegistryRights]$Rights)
+}
+
+function Set-RegKeyDacl([string]$Key, [string]$Sddl) {
+    $rs = New-Object System.Security.AccessControl.RegistrySecurity
+    $rs.SetSecurityDescriptorSddlForm($Sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+    $k = Open-RegKeyAcl $Key
+    if (-not $k) { throw "registry key not found: $Key" }
+    try { $k.SetAccessControl($rs) } finally { $k.Close() }
+}
+
+# เขียนเฉพาะ DACL (owner ไม่แตะ: เจ้าของแก้ DACL ได้เสมอ) ; 'D:AI' = ไม่ protected ไม่มี ACE ตรง -> ได้ ACE สืบทอดจาก Services
+# เหมือนค่าเริ่ม Windows + ส่งต่อให้ key ลูก ; ไม่สำเร็จ = คืน SDDL เดิมจาก backup แล้ว throw
+function Unlock-SvcKey([string]$Key, [string]$Tag) {
+    $sd = Get-RegKeySd $Key
+    $owner = $sd.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        Add-HyWarn "wu-svc-owner-$Tag"; return
+    }
+    $dir = Join-Path $StateDir 'hygiene-bck'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $old = $sd.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    $f = Join-Path $dir ('svcacl-{0}_{1}.sddl' -f $Tag, (Get-Date).ToString('yyyyMMdd_HHmmss', $Inv))
+    [IO.File]::WriteAllText($f, $old)
+    Set-RegKeyDacl $Key 'D:AI'
+    if (Test-SvcKeyLocked $Key) { Set-RegKeyDacl $Key $old; throw "svc key $Tag still locked after unlock (restored)" }
+    Write-HyLog "svc key $Tag unlocked (backup $f)"
+}
+
 function Get-WuState {
     $wu = Join-Path $RegRoot 'Policies\Microsoft\Windows\WindowsUpdate'
     $au = Join-Path $wu 'AU'
@@ -258,11 +322,12 @@ function Get-WuState {
         Wuauserv     = Get-SvcMode 'wuauserv'
         UsoSvc       = Get-SvcMode 'UsoSvc'
         GpoNoAuto    = $polText -match 'NoAutoUpdate'
+        SvcLock      = @(Get-SvcLocks)
     }
 }
 
 function Test-WuBlocked($W) {
-    ($null -ne $W.NoAutoUpdate -and [int]$W.NoAutoUpdate -ne 0) -or $W.Wuauserv -eq 'Disabled' -or $W.UsoSvc -eq 'Disabled'
+    ($null -ne $W.NoAutoUpdate -and [int]$W.NoAutoUpdate -ne 0) -or $W.Wuauserv -eq 'Disabled' -or $W.UsoSvc -eq 'Disabled' -or @($W.SvcLock).Count -gt 0
 }
 
 function Repair-Wu($W) {
@@ -273,6 +338,12 @@ function Repair-Wu($W) {
         Write-HyLog 'NoAutoUpdate removed'
     }
     if ($W.GpoNoAuto) { Add-HyWarn 'wu-local-gpo-NoAutoUpdate' }
+    foreach ($t in @($W.SvcLock)) { Unlock-SvcKey (Join-Path $SvcRegRoot $WuSvcKeys[$t]) $t }
+    $mk = Join-Path $SvcRegRoot 'WaaSMedicSvc'
+    if ($WuMedicStart -and (Test-Path -LiteralPath $mk) -and (Get-RegValue $mk 'Start') -eq 4) {
+        Set-ItemProperty -LiteralPath $mk -Name 'Start' -Value 3
+        Write-HyLog 'WaaSMedicSvc Start 4 -> 3 (after restart)'
+    }
     if (-not $script:Live) { return }
     foreach ($n in 'wuauserv', 'UsoSvc') {
         if ((Get-SvcMode $n) -eq 'Disabled') { Set-Service -Name $n -StartupType Manual; Write-HyLog "service $n Disabled -> Manual" }
@@ -287,6 +358,8 @@ function Invoke-Wu {
     $txt = 'nau={0} wuauserv={1} uso={2} gpo={3}' -f $nau, $w.Wuauserv, $w.UsoSvc, $(if ($w.GpoNoAuto) { 'yes' } else { 'no' })
     if ("$($w.UseWUServer)" -eq '1') { $txt += ' wsus=1' }
     if ("$($w.NoWuAccess)" -eq '1') { $txt += ' noaccess=1' }
+    # ต้น SUMMARY (ต่อจาก id=) : การ์ดยาวถูกตัดที่ 120 ตัว ท้าย wu[...] หาย
+    if (@($w.SvcLock).Count) { $script:Parts.Insert(0, 'svclock=' + ($w.SvcLock -join '+')) }
     $act = ''
     if ($script:AgentId -in $WuFixAgents) {
         $bad = Test-WuBlocked $w

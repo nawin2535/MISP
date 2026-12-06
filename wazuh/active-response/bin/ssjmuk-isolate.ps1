@@ -8,17 +8,17 @@
 # สั่งที่เครื่อง (VNC / หน้าเครื่อง ; ทางสำรองเมื่อ agent ต่อ manager ไม่ได้) - PowerShell Run as Administrator :
 #   powershell -ExecutionPolicy Bypass -File "C:\Program Files (x86)\ossec-agent\active-response\bin\ssjmuk-isolate.ps1" -Action release
 #
-# วิธีกัก: Block rule ขาเข้า + ขาออก ที่ RemoteAddress = IPv4 ทุกช่วงยกเว้นรายการยกเว้น + IPv6 ทั้งหมด
+# วิธีกัก: Block rule ขาเข้า + ขาออก ที่ RemoteAddress = IPv4 ทุกช่วงยกเว้น IP ที่ต้องใช้ + IPv6 ทั้งหมด
 # (Block ชนะ Allow ทุก rule เดิม เช่น File and Printer Sharing ; แค่ตั้ง default block ไม่พอ)
-# รายการยกเว้นอ่านจากเครื่องตอนรัน (repo นี้ public ห้ามฝัง IP) :
-#   manager จาก ossec.conf (ชื่อ host -> resolve ก่อนกัก เพราะหลังกัก DNS ใช้ไม่ได้)
-#   เครื่อง helpdesk จาก rule 'SSJMUK VNC helpdesk' (VNC เข้าไปเก็บหลักฐาน / ถอน)
-#   DHCP server + 255.255.255.255 (lease หมดแล้วเครื่องหลุด IP = ต่อ manager ไม่ได้ = ปลดทางไกลไม่ได้)
-# ไม่ยกเว้น file server (เป้าลามที่แย่ที่สุด) ; เก็บหลักฐานผ่าน VNC แทน
+# IP ที่ยกเว้นยังถูกบล็อกทุก port / ICMP ยกเว้นที่ต้องใช้ (ยกเว้นทั้ง IP = เครื่องที่ติดยิง SMB ไปเครื่อง admin ได้) :
+#   ขาออก manager TCP/UDP port จาก ossec.conf + 1515 (enroll)
+#   ขาออก DHCP server + 255.255.255.255 UDP 67 ; ขาเข้าจาก DHCP server UDP 68 (lease หมด = หลุด IP = ปลดทางไกลไม่ได้)
+#   ขาออก DNS server TCP/UDP 53 (manager ใน ossec.conf เป็นชื่อ host : agent ต่อใหม่ / reboot ต้อง resolve)
+#   ขาเข้าจากเครื่อง helpdesk TCP port VNC (อ่านจาก rule 'SSJMUK VNC helpdesk') เพื่อเข้าไปเก็บหลักฐาน / ถอน
+# อ่านค่าจากเครื่องตอนรัน (repo นี้ public ห้ามฝัง IP) ; ไม่ยกเว้น file server (เป้าลามที่แย่ที่สุด)
 param(
     [ValidateSet('', 'isolate', 'release', 'status', 'plan')][string]$Action = '',
-    [string]$ManagerIp = '',
-    [string]$ExtraExclude = ''
+    [string]$ManagerIp = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,18 +28,12 @@ $AgentDir = "${env:ProgramFiles(x86)}\ossec-agent"
 $LogFile  = Join-Path $AgentDir 'active-response\active-responses.log'
 $VncRule  = 'SSJMUK VNC helpdesk'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
-$RuleDefs = @(
-    @{ Name = 'SSJMUK-ISOLATE-V4-IN';  Dir = 'Inbound';  V = 4 },
-    @{ Name = 'SSJMUK-ISOLATE-V4-OUT'; Dir = 'Outbound'; V = 4 },
-    @{ Name = 'SSJMUK-ISOLATE-V6-IN';  Dir = 'Inbound';  V = 6 },
-    @{ Name = 'SSJMUK-ISOLATE-V6-OUT'; Dir = 'Outbound'; V = 6 }
-)
 
 function Write-IsoLog([string]$Msg) {
-    # ASCII อย่างเดียว ; ไม่มีชื่อเครื่อง/ผู้ใช้ (agent id มีใน alert อยู่แล้ว)
+    # ASCII อย่างเดียว ; ไม่มีชื่อเครื่อง/ผู้ใช้ (agent id มีใน alert อยู่แล้ว) ; Out-File -Append = วิธีเดียวกับ block-malicious ที่เขียนได้จริงตอน agent ถือไฟล์
     $line = '{0} ssjmuk-isolate: {1}' -f (Get-Date).ToString('yyyy/MM/dd HH:mm:ss', $Inv), ($Msg -replace '[^\x20-\x7E]', '?')
     Write-Host $line
-    try { Add-Content -Path $LogFile -Value $line -Encoding ASCII } catch {}
+    try { $line | Out-File -FilePath $LogFile -Append -Encoding ascii } catch {}
 }
 
 function Get-ArAction {
@@ -70,7 +64,7 @@ function ConvertFrom-IpNum([int64]$N) {
 }
 
 function Get-ComplementRanges([string[]]$Exclude) {
-    $nums = @($Exclude | ForEach-Object { ConvertTo-IpNum $_ } | Sort-Object -Unique)
+    $nums = @($Exclude | Where-Object { $_ } | ForEach-Object { ConvertTo-IpNum $_ } | Sort-Object -Unique)
     $out = New-Object System.Collections.Generic.List[string]
     $start = [int64]0
     foreach ($n in $nums) {
@@ -81,13 +75,72 @@ function Get-ComplementRanges([string[]]$Exclude) {
     , $out.ToArray()
 }
 
+function Get-PortComplement([int[]]$Allow) {
+    # port ที่ต้องบล็อก = ทุก port ยกเว้น $Allow ; ไม่มี port ที่อนุญาต = 'Any'
+    $ports = @($Allow | Where-Object { $_ -ge 1 -and $_ -le 65535 } | Sort-Object -Unique)
+    if (-not $ports.Count) { return , @('Any') }
+    $out = New-Object System.Collections.Generic.List[string]
+    $start = 1
+    foreach ($p in $ports) {
+        if ($p -gt $start) { $out.Add($(if ($p - 1 -eq $start) { "$start" } else { "$start-$($p - 1)" })) }
+        $start = $p + 1
+    }
+    if ($start -le 65535) { $out.Add($(if ($start -eq 65535) { '65535' } else { "$start-65535" })) }
+    , $out.ToArray()
+}
+
+function Get-Allow($P) {
+    # สิ่งที่ยังต้องผ่านได้ตอนกัก (Dir / Ip / Proto / Port ; ขาเข้า = local port , ขาออก = remote port)
+    $a = New-Object System.Collections.Generic.List[object]
+    foreach ($ip in @($P.Manager)) { foreach ($port in @($P.MgrPorts)) { foreach ($pr in 'TCP', 'UDP') {
+        $a.Add([pscustomobject]@{ Dir = 'Outbound'; Ip = $ip; Proto = $pr; Port = [int]$port }) } } }
+    foreach ($ip in @($P.Dhcp)) {
+        $a.Add([pscustomobject]@{ Dir = 'Outbound'; Ip = $ip; Proto = 'UDP'; Port = 67 })
+        if ($ip -ne '255.255.255.255') { $a.Add([pscustomobject]@{ Dir = 'Inbound'; Ip = $ip; Proto = 'UDP'; Port = 68 }) }
+    }
+    foreach ($ip in @($P.Dns)) { foreach ($pr in 'TCP', 'UDP') {
+        $a.Add([pscustomobject]@{ Dir = 'Outbound'; Ip = $ip; Proto = $pr; Port = 53 }) } }
+    if ([int]$P.VncPort -gt 0) {
+        foreach ($ip in @($P.Helpdesk)) { $a.Add([pscustomobject]@{ Dir = 'Inbound'; Ip = $ip; Proto = 'TCP'; Port = [int]$P.VncPort }) }
+    }
+    , $a.ToArray()
+}
+
+function Get-RuleSet($P) {
+    # ชุด rule ทั้งหมด (ไม่แตะระบบ ; smoke เรียกตรง) : base ต่อทิศ + ต่อกลุ่ม IP ที่ยกเว้น บล็อก TCP/UDP port ที่เหลือ + ICMP
+    $allow = Get-Allow $P
+    $specs = New-Object System.Collections.Generic.List[object]
+    foreach ($dir in 'Inbound', 'Outbound') {
+        $tag = if ($dir -eq 'Inbound') { 'IN' } else { 'OUT' }
+        $pf = if ($dir -eq 'Inbound') { 'LocalPort' } else { 'RemotePort' }
+        $d = @($allow | Where-Object { $_.Dir -eq $dir })
+        $ips = @($d | ForEach-Object { $_.Ip } | Sort-Object -Unique)
+        $specs.Add([pscustomobject]@{ Name = "$Group-V4-$tag"; Dir = $dir; Proto = 'Any'; Remote = (Get-ComplementRanges $ips); PortField = ''; Ports = @() })
+        $specs.Add([pscustomobject]@{ Name = "$Group-V6-$tag"; Dir = $dir; Proto = 'Any'; Remote = @('::/0'); PortField = ''; Ports = @() })
+        $groups = [ordered]@{}
+        foreach ($ip in $ips) {
+            $tcp = @($d | Where-Object { $_.Ip -eq $ip -and $_.Proto -eq 'TCP' } | ForEach-Object { $_.Port } | Sort-Object -Unique)
+            $udp = @($d | Where-Object { $_.Ip -eq $ip -and $_.Proto -eq 'UDP' } | ForEach-Object { $_.Port } | Sort-Object -Unique)
+            $key = "t=$($tcp -join ',');u=$($udp -join ',')"
+            if (-not $groups.Contains($key)) { $groups[$key] = [pscustomobject]@{ Tcp = $tcp; Udp = $udp; Ips = (New-Object System.Collections.Generic.List[string]) } }
+            $groups[$key].Ips.Add($ip)
+        }
+        $i = 0
+        foreach ($g in $groups.Values) {
+            $i++
+            $r = $g.Ips.ToArray()
+            $specs.Add([pscustomobject]@{ Name = "$Group-X$i-$tag-TCP"; Dir = $dir; Proto = 'TCP'; Remote = $r; PortField = $pf; Ports = (Get-PortComplement $g.Tcp) })
+            $specs.Add([pscustomobject]@{ Name = "$Group-X$i-$tag-UDP"; Dir = $dir; Proto = 'UDP'; Remote = $r; PortField = $pf; Ports = (Get-PortComplement $g.Udp) })
+            $specs.Add([pscustomobject]@{ Name = "$Group-X$i-$tag-ICMP"; Dir = $dir; Proto = 'ICMPv4'; Remote = $r; PortField = ''; Ports = @() })
+        }
+    }
+    , $specs.ToArray()
+}
+
 function Get-ManagerIps {
     if ($ManagerIp) { return @($ManagerIp -split '\s*,\s*' | Where-Object { Test-Ipv4 $_ }) }
-    $conf = Join-Path $AgentDir 'ossec.conf'
-    $txt = [IO.File]::ReadAllText($conf)
-    $client = [regex]::Match($txt, '(?s)<client>.*?</client>').Value
     $ips = @()
-    foreach ($m in [regex]::Matches($client, '<address>\s*([^<\s]+)\s*</address>')) {
+    foreach ($m in [regex]::Matches((Get-ClientConf), '<address>\s*([^<\s]+)\s*</address>')) {
         $h = $m.Groups[1].Value
         if (Test-Ipv4 $h) { $ips += $h; continue }
         try {
@@ -97,10 +150,23 @@ function Get-ManagerIps {
     @($ips | Sort-Object -Unique)
 }
 
-function Get-HelpdeskIps {
-    $r = Get-NetFirewallRule -DisplayName $VncRule -ErrorAction SilentlyContinue
-    if (-not $r) { return @() }
-    @(@(($r | Get-NetFirewallAddressFilter).RemoteAddress) | Where-Object { Test-Ipv4 $_ } | Sort-Object -Unique)
+function Get-ClientConf {
+    try { [regex]::Match([IO.File]::ReadAllText((Join-Path $AgentDir 'ossec.conf')), '(?s)<client>.*?</client>').Value } catch { '' }
+}
+
+function Get-ManagerPorts {
+    $p = @([regex]::Matches((Get-ClientConf), '<port>\s*(\d+)\s*</port>') | ForEach-Object { [int]$_.Groups[1].Value })
+    if (-not $p.Count) { $p = @(1514) }
+    @(($p + 1515) | Sort-Object -Unique)
+}
+
+function Get-Helpdesk {
+    $r = Get-NetFirewallRule -DisplayName $VncRule -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $r) { return [pscustomobject]@{ Ips = @(); Port = 0 } }
+    $ips = @(@(($r | Get-NetFirewallAddressFilter).RemoteAddress) | Where-Object { Test-Ipv4 $_ } | Sort-Object -Unique)
+    $port = 0
+    [void][int]::TryParse("$(@(($r | Get-NetFirewallPortFilter).LocalPort)[0])", [ref]$port)
+    [pscustomobject]@{ Ips = $ips; Port = $port }
 }
 
 function Get-DhcpIps {
@@ -109,15 +175,17 @@ function Get-DhcpIps {
     @(($a + '255.255.255.255') | Sort-Object -Unique)
 }
 
+function Get-DnsIps {
+    @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses } |
+        Where-Object { (Test-Ipv4 $_) -and $_ -notmatch '^127\.' } | Sort-Object -Unique)
+}
+
 function Get-Plan {
-    $mgr = @(Get-ManagerIps)
-    $help = @(Get-HelpdeskIps)
-    $dhcp = @(Get-DhcpIps)
-    $extra = @($ExtraExclude -split '\s*,\s*' | Where-Object { $_ -and (Test-Ipv4 $_) })
-    $ex = @(($mgr + $help + $dhcp + $extra) | Sort-Object -Unique)
+    $hd = Get-Helpdesk
     [pscustomobject]@{
-        Manager = $mgr; Helpdesk = $help; Dhcp = $dhcp; Exclude = $ex
-        Ranges  = $(if ($mgr.Count) { Get-ComplementRanges $ex } else { @() })
+        Manager = @(Get-ManagerIps); MgrPorts = @(Get-ManagerPorts)
+        Helpdesk = $hd.Ips; VncPort = $hd.Port
+        Dhcp = @(Get-DhcpIps); Dns = @(Get-DnsIps)
     }
 }
 
@@ -139,25 +207,19 @@ function Get-ActiveRuleCount {
     @(Get-NetFirewallRule -Group $Group -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' }).Count
 }
 
-function Get-OpenFlowCount([string[]]$Exclude) {
-    # TCP ที่ยังค้างไปเครื่องนอกรายการยกเว้น (หลักฐานว่า rule ตัด flow เดิมด้วย ; ค่าที่คาด = 0)
-    @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object {
-        $_.RemoteAddress -notmatch '^(127\.|::1$)' -and $Exclude -notcontains $_.RemoteAddress
-    }).Count
-}
-
-function Get-Saved {
-    Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+function Get-PlanSummary($P, $Specs) {
+    "mgr={0} mgr_ports={1} helpdesk={2} vnc={3} dhcp={4} dns={5} rules={6}" -f @($P.Manager).Count, (@($P.MgrPorts) -join ','),
+        @($P.Helpdesk).Count, [int]([int]$P.VncPort -gt 0), @($P.Dhcp).Count, @($P.Dns).Count, @($Specs).Count
 }
 
 function Invoke-Isolate {
     $p = Get-Plan
-    if (-not $p.Manager.Count) { Write-IsoLog 'FAIL isolate: manager IP unknown -> no change (cannot release remotely)'; return 1 }
+    if (-not @($p.Manager).Count) { Write-IsoLog 'FAIL isolate: manager IP unknown -> no change (cannot release remotely)'; return 1 }
     $pol = @(Get-PolicyOffProfiles)
     if ($pol.Count) { Write-IsoLog "FAIL isolate: firewall off by policy ($($pol -join ',')) -> no change ; use AP block (A2/A3)"; return 1 }
+    $specs = Get-RuleSet $p
 
-    $saved = Get-Saved
-    if (-not $saved) {
+    if (-not (Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue)) {
         # บันทึกสถานะก่อนกักครั้งแรกเท่านั้น (กักซ้ำต้องไม่ทับค่าเดิม ไม่งั้นปลดแล้ว firewall ค้างเปิด)
         New-Item -Path $RegPath -Force | Out-Null
         Set-ItemProperty -Path $RegPath -Name PrevOff -Value ((Get-ActiveOffProfiles) -join ',') -Type String
@@ -165,20 +227,23 @@ function Invoke-Isolate {
     }
 
     Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    foreach ($d in $RuleDefs) {
-        $addr = if ($d.V -eq 4) { $p.Ranges } else { @('::/0') }
-        New-NetFirewallRule -Name $d.Name -DisplayName $d.Name -Group $Group -Direction $d.Dir -Action Block `
-            -Profile Any -RemoteAddress $addr -Enabled True | Out-Null
+    $err = @()
+    foreach ($s in $specs) {
+        $a = @{ Name = $s.Name; DisplayName = $s.Name; Group = $Group; Direction = $s.Dir; Action = 'Block'; Profile = 'Any'
+                RemoteAddress = $s.Remote; Enabled = 'True' }
+        if ($s.Proto -ne 'Any') { $a.Protocol = $s.Proto }
+        if ($s.PortField -and @($s.Ports) -notcontains 'Any') { $a[$s.PortField] = $s.Ports }
+        # rule หนึ่งล้มต้องไม่หยุดที่เหลือ (กักบางส่วนดีกว่าไม่กัก) ; รายงาน FAIL ท้าย
+        try { New-NetFirewallRule @a | Out-Null } catch { $err += $s.Name }
     }
     $off = @(Get-ActiveOffProfiles)
     if ($off.Count) { Set-NetFirewallProfile -Profile $off -Enabled True }
 
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 2
     $rules = Get-ActiveRuleCount
     $still = @(Get-ActiveOffProfiles)
-    $flows = Get-OpenFlowCount $p.Exclude
-    $msg = "rules=$rules/4 profiles_off=$($still -join ',') exclude=$($p.Exclude.Count) (mgr=$($p.Manager.Count) helpdesk=$($p.Helpdesk.Count) dhcp=$($p.Dhcp.Count)) open_flows=$flows"
-    if ($rules -ne 4 -or $still.Count) {
+    $msg = "active=$rules/$(@($specs).Count) profiles_off=$($still -join ',') failed=$($err -join ',') $(Get-PlanSummary $p $specs)"
+    if ($rules -ne @($specs).Count -or $still.Count -or $err.Count) {
         # rule ไม่อยู่ใน ActiveStore = GPO ไม่รับ local rule -> กักไม่ติด
         Write-IsoLog "FAIL isolate: $msg"
         return 1
@@ -189,7 +254,7 @@ function Invoke-Isolate {
 
 function Invoke-Release {
     Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    $saved = Get-Saved
+    $saved = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
     $prev = @("$($saved.PrevOff)" -split ',' | Where-Object { $_ })
     if ($prev.Count) { Set-NetFirewallProfile -Profile $prev -Enabled False }
     if ($saved) { Remove-Item -Path $RegPath -Force }
@@ -200,19 +265,21 @@ function Invoke-Release {
 }
 
 function Invoke-Status {
-    $saved = Get-Saved
+    $saved = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
     $since = if ($saved) { $saved.IsolatedAt } else { '-' }
-    Write-IsoLog ("STATUS isolated={0} rules={1}/4 since={2} profiles_off={3}" -f [bool]$saved, (Get-ActiveRuleCount), $since, ((Get-ActiveOffProfiles) -join ','))
+    Write-IsoLog ("STATUS isolated={0} rules={1} since={2} profiles_off={3}" -f [bool]$saved, (Get-ActiveRuleCount), $since, ((Get-ActiveOffProfiles) -join ','))
     0
 }
 
 function Invoke-ShowPlan {
-    # dry-run: แสดงชุด rule ที่จะสร้าง ไม่แก้อะไร
+    # dry-run: แสดงชุด rule ที่จะสร้าง ไม่แก้อะไร (รายละเอียดออกจอเท่านั้น ; log มีแต่จำนวน)
     $p = Get-Plan
-    Write-IsoLog ("PLAN mgr={0} helpdesk={1} dhcp={2} exclude={3} v4_ranges={4} policy_off={5}" -f $p.Manager.Count, $p.Helpdesk.Count,
-        $p.Dhcp.Count, $p.Exclude.Count, $p.Ranges.Count, ((Get-PolicyOffProfiles) -join ','))
-    $p.Ranges | ForEach-Object { Write-Host "  block v4 $_" }
-    Write-Host '  block v6 ::/0'
+    $specs = Get-RuleSet $p
+    Write-IsoLog ("PLAN {0} policy_off={1}" -f (Get-PlanSummary $p $specs), ((Get-PolicyOffProfiles) -join ','))
+    foreach ($s in $specs) {
+        $ports = if ($s.PortField) { "$($s.PortField)=$(@($s.Ports) -join ',')" } else { '' }
+        Write-Host ("  block {0,-8} {1,-6} {2} remote={3}" -f $s.Dir, $s.Proto, $ports, (@($s.Remote) -join ','))
+    }
     0
 }
 

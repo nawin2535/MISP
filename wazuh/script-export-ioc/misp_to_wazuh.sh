@@ -111,14 +111,16 @@ fetch_misp "$URL_DST" "ip-dst" response_dst
 fetch_misp "$URL_SRC_PORT" "ip-src|port" response_src_port || response_src_port=""
 fetch_misp "$URL_DST_PORT" "ip-dst|port" response_dst_port || response_dst_port=""
 
-# --- Process: strip |port from composite values, then keep IPv4 lines ---
+# --- Process: strip |port, CIDR -> prefix keys (cidr_keys.py), then keep IPv4 + prefix lines ---
+# address_match_key never matches "a.b.c.0/24"; Wazuh wants "a.b.c." (6 Dec 2026: events 1467/1862/1917 were dropped here)
 {
     printf '%s\n' "$response_src"
     printf '%s\n' "$response_dst"
     printf '%s\n' "$response_src_port"
     printf '%s\n' "$response_dst_port"
 } | sed 's/|[0-9][0-9]*$//' \
-  | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $0":"}' \
+  | python3 "$SCRIPT_DIR/cidr_keys.py" \
+  | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || /^[0-9]+\.$/ || /^[0-9]+\.[0-9]+\.$/ || /^[0-9]+\.[0-9]+\.[0-9]+\.$/ {print $0":"}' \
   | sort -u > "$TMP_FILE"
 
 count=$(wc -l < "$TMP_FILE" | tr -d ' ')

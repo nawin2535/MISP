@@ -5,6 +5,7 @@ import concurrent.futures
 from typing import Optional, List, Dict
 from pymisp import PyMISP
 from dotenv import load_dotenv
+from cidr_keys import wazuh_keys
 
 load_dotenv()
 
@@ -49,22 +50,27 @@ def _age_filter_value(type_attribute, days: int):
         return f"{days}d"
     return None
 
-def format_wazuh_entry(attr: Dict) -> Optional[str]:
-    """Formats a MISP attribute into a Wazuh CDB compatible string, properly quoting colons.
-    Composite ip-*|port types stored as 'IP|PORT' — strip port so Wazuh matches by IP only."""
+def format_wazuh_entry(attr: Dict) -> List[str]:
+    """Formats a MISP attribute into Wazuh CDB lines, properly quoting colons.
+    Composite ip-*|port types stored as 'IP|PORT' — strip port so Wazuh matches by IP only.
+    ip-* CIDR values become prefix keys (cidr_keys.py) — address_match_key never matches 'a.b.c.0/24'."""
     value = attr.get("value")
     event_id = attr.get("event_id")
     attr_type = attr.get("type", "")
 
     if not value:
-        return None
+        return []
 
     if attr_type in ("ip-dst|port", "ip-src|port") and "|" in value:
         value = value.split("|", 1)[0]
+    elif attr_type.endswith("|sha256") and "|" in value:
+        # filename|sha256 (ThaiCERT events) -> hash only, same key form as plain sha256
+        value = value.rsplit("|", 1)[1]
 
-    if ":" in value:
-        return f'"{value}":Event_{event_id}'
-    return f"{value}:Event_{event_id}"
+    keys = wazuh_keys(value) if attr_type.startswith("ip-") else [value]
+    if not keys:
+        print(f"skip CIDR without a Wazuh key form: {value} (Event_{event_id})")
+    return [f'"{k}":Event_{event_id}' if ":" in k else f"{k}:Event_{event_id}" for k in keys]
 
 def fetch_page_attributes(misp_instance: PyMISP, page: int, limit: int, type_attribute,
                           age_filter: Optional[str] = None) -> Optional[List[Dict]]:
@@ -140,8 +146,7 @@ def fetch_and_export_attributes(misp: PyMISP, output_file: str, type_attribute, 
                         else:
                             count = 0
                             for attr in attributes:
-                                entry = format_wazuh_entry(attr)
-                                if entry:
+                                for entry in format_wazuh_entry(attr):
                                     f.write(f"{entry}\n")
                                     count += 1
                             total_entries += count
@@ -195,7 +200,7 @@ def main():
         tasks = [
             ("misp_ip-src", ["ip-src", "ip-src|port"]),
             ("misp_ip-dst", ["ip-dst", "ip-dst|port"]),
-            ("misp_sha256", "sha256"),
+            ("misp_sha256", ["sha256", "filename|sha256"]),
             ("misp_domain", ["domain", "hostname"])
         ]
         

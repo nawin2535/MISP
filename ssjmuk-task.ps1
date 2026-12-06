@@ -730,6 +730,28 @@ function Invoke-Step4-DownloadActiveResponse {
         return $false
     }
 
+    # ssjmuk-isolate = กักเครื่องแบบคนสั่ง (Wi-Fi containment A4 ; AR "!ssjmuk-isolate.cmd" ไม่ผูก rule)
+    # group แยก: ไฟล์นี้เสีย/ดึงไม่ได้ ต้องไม่ทำให้ block-malicious/DFIR ค้างรุ่นเก่า -> แค่ ERROR ไม่ return false
+    $isoItems = @(
+        @{
+            RelPath      = "wazuh/active-response/bin/ssjmuk-isolate.cmd"
+            TargetPath   = (Join-Path $ActiveResponsePath "ssjmuk-isolate.cmd")
+            MinBytes     = 150
+            EndMarker    = $null
+            IsPowerShell = $false
+        },
+        @{
+            RelPath      = "wazuh/active-response/bin/ssjmuk-isolate.ps1"
+            TargetPath   = (Join-Path $ActiveResponsePath "ssjmuk-isolate.ps1")
+            MinBytes     = 6000
+            EndMarker    = '# ISOLATE SCRIPT ENDED'   # ต้องคงท้ายไฟล์ source เสมอ (ห้ามลบ)
+            IsPowerShell = $true
+        }
+    )
+    if (-not (Invoke-AtomicGroupUpdate -GroupName "isolate" -Items $isoItems)) {
+        Write-Log "ssjmuk-isolate not in usable state - manual isolation (A4) unavailable on this host" "ERROR"
+    }
+
     Write-Log "Step 4 completed successfully" "SUCCESS"
     return $true
 }

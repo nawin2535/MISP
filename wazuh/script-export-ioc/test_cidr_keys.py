@@ -82,8 +82,17 @@ H = "a" * 64
 check(f({"value": "socks.py|" + H, "event_id": "1857", "type": "filename|sha256"}) == [H + ":Event_1857"],
       "export: filename|sha256 -> hash อย่างเดียว")
 check(f({"value": H, "event_id": "1", "type": "sha256"}) == [H + ":Event_1"], "export: sha256 เดิมไม่เปลี่ยน")
-refresh = open(os.path.join(HERE, "..", "misp-webhook", "refresh.sh"), encoding="utf-8").read()
-check('"sha256:sha256,filename|sha256"' in refresh, "refresh.sh: list sha256 ดึง filename|sha256 ด้วย")
+# แยก spec ด้วย bash จริง (6 ธ.ค. 69: ช่องว่างระหว่าง spec หาย -> sha256 กลืน domain, test substring ผ่านแต่ deploy แล้วพัง)
+WANT = ["sha256:sha256,filename|sha256", "domain:domain,hostname", "ip-dst:ip-dst,ip-dst|port", "ip-src:ip-src,ip-src|port"]
+bash_ = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else "bash"
+for name in ("refresh.sh", "refresh.sh.example"):
+    path = os.path.join(HERE, "..", "misp-webhook", name)
+    if not os.path.exists(path):
+        check(name.endswith(".example") is False, "%s: ไม่มีไฟล์ (gitignore) - ข้าม" % name)
+        continue
+    line = [ln for ln in open(path, encoding="utf-8").read().splitlines() if ln.startswith("for spec in ")]
+    got = subprocess.run([bash_, "-c", line[0] + ' echo "$spec"; done'], capture_output=True, text=True).stdout.split("\n")[:-1] if line else []
+    check(got == WANT, "%s: spec แยกได้ 4 list ตรงตัว (sha256 ดึง filename|sha256)" % name, got)
 
 # --- pipeline ของ misp_to_wazuh.sh (ดึง sed/python/awk จากไฟล์จริง) ---
 sh = open(os.path.join(HERE, "misp_to_wazuh.sh"), encoding="utf-8").read()

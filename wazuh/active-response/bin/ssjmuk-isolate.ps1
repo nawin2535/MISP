@@ -27,6 +27,8 @@ $RegPath  = 'HKLM:\SOFTWARE\SSJMUK\Isolate'
 $AgentDir = "${env:ProgramFiles(x86)}\ossec-agent"
 $LogFile  = Join-Path $AgentDir 'active-response\active-responses.log'
 $VncRule  = 'SSJMUK VNC helpdesk'
+# IPv6 ทั้งหมดต้องเขียนเป็นช่วง : New-NetFirewallRule ไม่รับ '::/0' (prefix ยาว 0 = invalid ; e2e 7 ธ.ค. 2569 rule V6 ล้ม)
+$V6All    = '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
 
 function Write-IsoLog([string]$Msg) {
@@ -116,7 +118,7 @@ function Get-RuleSet($P) {
         $d = @($allow | Where-Object { $_.Dir -eq $dir })
         $ips = @($d | ForEach-Object { $_.Ip } | Sort-Object -Unique)
         $specs.Add([pscustomobject]@{ Name = "$Group-V4-$tag"; Dir = $dir; Proto = 'Any'; Remote = (Get-ComplementRanges $ips); PortField = ''; Ports = @() })
-        $specs.Add([pscustomobject]@{ Name = "$Group-V6-$tag"; Dir = $dir; Proto = 'Any'; Remote = @('::/0'); PortField = ''; Ports = @() })
+        $specs.Add([pscustomobject]@{ Name = "$Group-V6-$tag"; Dir = $dir; Proto = 'Any'; Remote = @($V6All); PortField = ''; Ports = @() })
         $groups = [ordered]@{}
         foreach ($ip in $ips) {
             $tcp = @($d | Where-Object { $_.Ip -eq $ip -and $_.Proto -eq 'TCP' } | ForEach-Object { $_.Port } | Sort-Object -Unique)
@@ -227,14 +229,14 @@ function Invoke-Isolate {
     }
 
     Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    $err = @()
+    $err = @(); $why = @()
     foreach ($s in $specs) {
         $a = @{ Name = $s.Name; DisplayName = $s.Name; Group = $Group; Direction = $s.Dir; Action = 'Block'; Profile = 'Any'
                 RemoteAddress = $s.Remote; Enabled = 'True' }
         if ($s.Proto -ne 'Any') { $a.Protocol = $s.Proto }
         if ($s.PortField -and @($s.Ports) -notcontains 'Any') { $a[$s.PortField] = $s.Ports }
         # rule หนึ่งล้มต้องไม่หยุดที่เหลือ (กักบางส่วนดีกว่าไม่กัก) ; รายงาน FAIL ท้าย
-        try { New-NetFirewallRule @a | Out-Null } catch { $err += $s.Name }
+        try { New-NetFirewallRule @a | Out-Null } catch { $err += $s.Name; $why += $_.Exception.Message.Trim() }
     }
     $off = @(Get-ActiveOffProfiles)
     if ($off.Count) { Set-NetFirewallProfile -Profile $off -Enabled True }
@@ -243,6 +245,8 @@ function Invoke-Isolate {
     $rules = Get-ActiveRuleCount
     $still = @(Get-ActiveOffProfiles)
     $msg = "active=$rules/$(@($specs).Count) profiles_off=$($still -join ',') failed=$($err -join ',') $(Get-PlanSummary $p $specs)"
+    # เหตุผลไว้ท้ายบรรทัด (alert แสดงต่อจาก detail) : ไม่มีเหตุผล = ต้องไล่เองที่เครื่องทาง VNC
+    if ($why.Count) { $msg += " why=" + ((@($why | Select-Object -Unique) -join ' | ') -replace '\s+', ' ') }
     if ($rules -ne @($specs).Count -or $still.Count -or $err.Count) {
         # rule ไม่อยู่ใน ActiveStore = GPO ไม่รับ local rule -> กักไม่ติด
         Write-IsoLog "FAIL isolate: $msg"

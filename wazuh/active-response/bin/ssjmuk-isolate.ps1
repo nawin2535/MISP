@@ -16,8 +16,16 @@
 #   ขาออก DNS server TCP/UDP 53 (manager ใน ossec.conf เป็นชื่อ host : agent ต่อใหม่ / reboot ต้อง resolve)
 #   ขาเข้าจากเครื่อง helpdesk TCP port VNC (อ่านจาก rule 'SSJMUK VNC helpdesk') เพื่อเข้าไปเก็บหลักฐาน / ถอน
 # อ่านค่าจากเครื่องตอนรัน (repo นี้ public ห้ามฝัง IP) ; ไม่ยกเว้น file server (เป้าลามที่แย่ที่สุด)
+#
+# กันมัลแวร์ปิดการกัก (ผู้ใช้ฟลีตเป็น local admin ; user สั่ง 7 ธ.ค. 2569) :
+#   guard  = task SYSTEM ทุก 1 นาที (ลงตอน isolate ถอนตอน release) ซ่อมเฉพาะส่วนที่ถูกแก้ : profile ปิด (Active/Persistent) ,
+#            policy EnableFirewall=0 ที่โผล่หลังกัก , MpsSvc , rule ของเราหาย/ถูกปิด/เปลี่ยนเป็น Allow -> TAMPER (110114)
+#   verify = manager สั่งทุก 5 นาทีตอนเครื่องถูกกัก (ssjmuk-isolate.py --watch) : ซ่อมแบบเดียวกัน + ลง task guard คืนถ้าถูกลบ
+#   ทั้งสองไม่กักใหม่เอง (ไม่มีสถานะกัก = guard เงียบ , verify แจ้ง FAIL) ; ซ่อมไม่ได้ = FAIL -> กักที่ AP (A2/A3)
+#   log TAMPER / FAIL ไม่เกิน 1 บรรทัดต่อ 10 นาทีต่อชนิด พร้อม n= จำนวนที่เกิดในช่วงนั้น (กันการ์ด Discord ท่วมทุกนาที)
+#   ไม่ตรวจ address/port ของ rule (Windows แปลงรูปแบบ ; ยังไม่มีการทดสอบแบบ elevated) = ช่องที่รู้อยู่
 param(
-    [ValidateSet('', 'isolate', 'release', 'status', 'plan')][string]$Action = '',
+    [ValidateSet('', 'isolate', 'release', 'status', 'plan', 'guard', 'verify')][string]$Action = '',
     [string]$ManagerIp = ''
 )
 
@@ -30,6 +38,10 @@ $VncRule  = 'SSJMUK VNC helpdesk'
 # IPv6 ทั้งหมดต้องเขียนเป็นช่วง : New-NetFirewallRule ไม่รับ '::/0' (prefix ยาว 0 = invalid ; e2e 7 ธ.ค. 2569 rule V6 ล้ม)
 $V6All    = '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
+$TaskName = 'SSJMUK Isolate Guard'
+$AlertPath = 'HKLM:\SOFTWARE\SSJMUK\IsolateAlert'
+$LockName = 'Global\SSJMUK-ISOLATE'
+$AlertGapMin = 10
 
 function Write-IsoLog([string]$Msg) {
     # ASCII อย่างเดียว ; ไม่มีชื่อเครื่อง/ผู้ใช้ (agent id มีใน alert อยู่แล้ว) ; Out-File -Append = วิธีเดียวกับ block-malicious ที่เขียนได้จริงตอน agent ถือไฟล์
@@ -214,6 +226,134 @@ function Get-PlanSummary($P, $Specs) {
         @($P.Helpdesk).Count, [int]([int]$P.VncPort -gt 0), @($P.Dhcp).Count, @($P.Dns).Count, @($Specs).Count
 }
 
+function New-IsoRule($S) {
+    $a = @{ Name = $S.Name; DisplayName = $S.Name; Group = $Group; Direction = $S.Dir; Action = 'Block'; Profile = 'Any'
+            RemoteAddress = @($S.Remote); Enabled = 'True' }
+    if ($S.Proto -ne 'Any') { $a.Protocol = $S.Proto }
+    if ($S.PortField -and @($S.Ports) -notcontains 'Any') { $a[$S.PortField] = @($S.Ports) }
+    New-NetFirewallRule @a | Out-Null
+}
+
+function Register-Guard {
+    # แบบเดียวกับ spooler-watchdog : daily + repetition 23:59 (ไม่จำกัดใช้ไม่ได้ทุก build) + ตอนบูต ; task เรียก powershell ตรง (ไม่ใช่ลูก powershell = ไม่ชน 92027)
+    $act = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Action guard"
+    $every = New-ScheduledTaskTrigger -Daily -At '00:00'
+    $every.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 1) `
+        -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)).Repetition
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $pr = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $TaskName -Action $act -Trigger @((New-ScheduledTaskTrigger -AtStartup), $every) -Settings $set `
+        -Principal $pr -Description 'SSJMUK Wi-Fi containment A4 guard (removed on release)' -Force | Out-Null
+}
+
+function Get-GuardInfo {
+    # สถานะ/อายุรอบล่าสุดของ task (นาที ; -1 = ยังไม่เคยรัน) ให้ verify / STATUS เห็น guard ที่ถูกฆ่า
+    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $t) { return 'missing' }
+    $i = $t | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue
+    $age = if ($i -and $i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { [int]((Get-Date) - $i.LastRunTime).TotalMinutes } else { -1 }
+    "$($t.State)/$($age)m"
+}
+
+function Get-PersistentOffProfiles {
+    # เขียน registry ตรง (เคส 32.100) มีผลตอนบูตถัดไป : Active ยังเปิดแต่ Persistent ปิดแล้ว
+    @(Get-NetFirewallProfile -PolicyStore PersistentStore | Where-Object { -not $_.Enabled } | ForEach-Object { "$($_.Name)" })
+}
+
+function Remove-PolicyOff {
+    # isolate ไม่ยอมกักถ้ามี policy ปิดอยู่ก่อน -> ค่าที่เจอระหว่างกัก = ถูกเขียนหลังกัก
+    foreach ($k in 'DomainProfile', 'PrivateProfile', 'PublicProfile', 'StandardProfile') {
+        $kp = "HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\$k"
+        if ((Get-ItemProperty $kp -Name EnableFirewall -ErrorAction SilentlyContinue).EnableFirewall -eq 0) {
+            Remove-ItemProperty $kp -Name EnableFirewall -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Test-AlertDue([string]$Last, [datetime]$Now, [int]$GapMin) {
+    $t = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact($Last, 's', $Inv, [Globalization.DateTimeStyles]::None, [ref]$t)) { return $true }
+    ($Now - $t).TotalMinutes -ge $GapMin -or $Now -lt $t
+}
+
+function Write-IsoAlert([string]$Result, [string]$Src, [string]$Detail) {
+    # 1 บรรทัดต่อ 10 นาทีต่อชนิด ; n = จำนวนครั้งรวมที่ไม่ได้ log ในช่วงก่อน + ครั้งนี้
+    # key แยกจากสถานะกัก : verify ที่ไม่เจอสถานะกักก็ต้องถูกจำกัดความถี่ ; ลบตอน isolate ใหม่ / release
+    if (-not (Test-Path $AlertPath)) { New-Item -Path $AlertPath -Force | Out-Null }
+    $saved = Get-ItemProperty -Path $AlertPath -ErrorAction SilentlyContinue
+    $key = "$Result$Src"
+    $n = 1 + [int]("0$($saved."Sup$key")" -replace '\D', '')
+    if (-not (Test-AlertDue "$($saved."Last$key")" (Get-Date) $AlertGapMin)) {
+        Set-ItemProperty -Path $AlertPath -Name "Sup$key" -Value "$n" -Type String
+        return
+    }
+    Write-IsoLog "$Result ${Src}: n=$n $Detail"
+    Set-ItemProperty -Path $AlertPath -Name "Last$key" -Value ((Get-Date).ToString('s', $Inv)) -Type String
+    Set-ItemProperty -Path $AlertPath -Name "Sup$key" -Value '0' -Type String
+}
+
+function Repair-Isolation([bool]$FixTask) {
+    # ซ่อมเฉพาะส่วนที่เสีย (ไม่ลบทั้งกลุ่มแล้วสร้างใหม่ = มีช่องโหว่ทุกนาที) ; คืน Result OK / TAMPER / FAIL
+    $saved = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+    # PS 5.1 ConvertFrom-Json คืน array เป็นก้อนเดียว -> @() ได้ 1 ตัว ; foreach แกะทีละ rule
+    $specs = @(); if ($saved.Specs) { foreach ($x in ($saved.Specs | ConvertFrom-Json)) { $specs += $x } }
+    $fixed = New-Object System.Collections.Generic.List[string]
+    $svc = Get-Service MpsSvc -ErrorAction SilentlyContinue
+    if ($svc -and ($svc.Status -ne 'Running' -or "$($svc.StartType)" -ne 'Automatic')) {
+        $fixed.Add('svc')
+        try { Set-Service MpsSvc -StartupType Automatic; Start-Service MpsSvc } catch {}
+    }
+    $pol = @(Get-PolicyOffProfiles)
+    if ($pol.Count) { $fixed.Add("policy:$($pol -join '+')"); Remove-PolicyOff }
+    $off = @(@(Get-ActiveOffProfiles) + @(Get-PersistentOffProfiles) | Sort-Object -Unique)
+    if ($off.Count) { $fixed.Add("profile:$($off -join '+')"); try { Set-NetFirewallProfile -Profile $off -Enabled True } catch {} }
+    $bad = @()
+    foreach ($s in $specs) {
+        $r = Get-NetFirewallRule -Name $s.Name -ErrorAction SilentlyContinue
+        if ($r -and "$($r.Enabled)" -eq 'True' -and "$($r.Action)" -eq 'Block' -and "$($r.Direction)" -eq $s.Dir) { continue }
+        $bad += ($s.Name -replace "^$Group-", '')
+        try { if ($r) { $r | Remove-NetFirewallRule }; New-IsoRule $s } catch {}
+    }
+    if ($bad.Count) { $fixed.Add("rules:$($bad -join '+')") }
+    $gi = Get-GuardInfo
+    if ($FixTask -and $gi -notmatch '^(Ready|Running)/') {
+        $fixed.Add("task:$($gi -replace '/.*', '')")
+        try { Register-Guard } catch {}
+        $gi = Get-GuardInfo
+    }
+    $rules = Get-ActiveRuleCount
+    $still = @(@(Get-ActiveOffProfiles) + @(Get-PolicyOffProfiles) | Sort-Object -Unique)
+    $ok = $rules -ge @($specs).Count -and -not $still.Count -and (-not $FixTask -or $gi -match '^(Ready|Running)/')
+    $res = if (-not $ok) { 'FAIL' } elseif ($fixed.Count) { 'TAMPER' } else { 'OK' }
+    [pscustomobject]@{ Result = $res
+        Detail = "fixed=$($fixed -join ',') active=$rules/$(@($specs).Count) profiles_off=$($still -join ',') guard=$gi" }
+}
+
+function Invoke-Guard {
+    # ไม่มีสถานะกัก = ไม่ได้ถูกกัก (หรือปลดแล้ว) -> เงียบ ไม่กักเอง ; ไม่มี log ทุกนาทีตอนปกติ
+    if (-not (Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue)) { return 0 }
+    $r = Repair-Isolation $false
+    if ($r.Result -ne 'OK') {
+        $why = if ($r.Result -eq 'FAIL') { ' -> host may be OPEN, block at AP (A2/A3)' } else { ' -> malware with admin may repeat, consider AP block' }
+        Write-IsoAlert $r.Result 'guard' ($r.Detail + $why)
+    }
+    0
+}
+
+function Invoke-Verify {
+    # manager คิดว่าเครื่องนี้ถูกกัก (ssjmuk-isolate.py --watch) ; ไม่มีสถานะ = ถูกลบ หรือปลดที่เครื่อง -> แจ้ง ไม่กักเอง
+    if (-not (Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue)) {
+        Write-IsoAlert 'FAIL' 'verify' 'manager expects isolation but host has no isolation state (tampered, or released locally -> run ssjmuk-isolate.py <id> forget on manager)'
+        return 1
+    }
+    $r = Repair-Isolation $true
+    if ($r.Result -eq 'OK') { Write-IsoLog "STATUS verify: isolated=True $($r.Detail)"; return 0 }
+    Write-IsoAlert $r.Result 'verify' $r.Detail
+    [int]($r.Result -eq 'FAIL')
+}
+
 function Invoke-Isolate {
     $p = Get-Plan
     if (-not @($p.Manager).Count) { Write-IsoLog 'FAIL isolate: manager IP unknown -> no change (cannot release remotely)'; return 1 }
@@ -224,30 +364,31 @@ function Invoke-Isolate {
     if (-not (Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue)) {
         # บันทึกสถานะก่อนกักครั้งแรกเท่านั้น (กักซ้ำต้องไม่ทับค่าเดิม ไม่งั้นปลดแล้ว firewall ค้างเปิด)
         New-Item -Path $RegPath -Force | Out-Null
+        Remove-Item -Path $AlertPath -Force -ErrorAction SilentlyContinue
         Set-ItemProperty -Path $RegPath -Name PrevOff -Value ((Get-ActiveOffProfiles) -join ',') -Type String
         Set-ItemProperty -Path $RegPath -Name IsolatedAt -Value ((Get-Date).ToString('s', $Inv)) -Type String
     }
 
     Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    $err = @(); $why = @()
+    $err = @(); $why = @(); $made = @()
     foreach ($s in $specs) {
-        $a = @{ Name = $s.Name; DisplayName = $s.Name; Group = $Group; Direction = $s.Dir; Action = 'Block'; Profile = 'Any'
-                RemoteAddress = $s.Remote; Enabled = 'True' }
-        if ($s.Proto -ne 'Any') { $a.Protocol = $s.Proto }
-        if ($s.PortField -and @($s.Ports) -notcontains 'Any') { $a[$s.PortField] = $s.Ports }
         # rule หนึ่งล้มต้องไม่หยุดที่เหลือ (กักบางส่วนดีกว่าไม่กัก) ; รายงาน FAIL ท้าย
-        try { New-NetFirewallRule @a | Out-Null } catch { $err += $s.Name; $why += $_.Exception.Message.Trim() }
+        try { New-IsoRule $s; $made += $s } catch { $err += $s.Name; $why += $_.Exception.Message.Trim() }
     }
+    # guard ซ่อมเฉพาะ rule ที่สร้างได้จริง (rule ที่ Windows ไม่รับต้องไม่ถูกลองซ้ำทุกนาที)
+    Set-ItemProperty -Path $RegPath -Name Specs -Value (ConvertTo-Json -InputObject @($made) -Compress -Depth 4) -Type String
     $off = @(Get-ActiveOffProfiles)
     if ($off.Count) { Set-NetFirewallProfile -Profile $off -Enabled True }
+    $gd = 'on'
+    try { Register-Guard } catch { $gd = 'FAIL' }
 
     Start-Sleep -Seconds 2
     $rules = Get-ActiveRuleCount
     $still = @(Get-ActiveOffProfiles)
-    $msg = "active=$rules/$(@($specs).Count) profiles_off=$($still -join ',') failed=$($err -join ',') $(Get-PlanSummary $p $specs)"
+    $msg = "active=$rules/$(@($specs).Count) profiles_off=$($still -join ',') guard=$gd failed=$($err -join ',') $(Get-PlanSummary $p $specs)"
     # เหตุผลไว้ท้ายบรรทัด (alert แสดงต่อจาก detail) : ไม่มีเหตุผล = ต้องไล่เองที่เครื่องทาง VNC
     if ($why.Count) { $msg += " why=" + ((@($why | Select-Object -Unique) -join ' | ') -replace '\s+', ' ') }
-    if ($rules -ne @($specs).Count -or $still.Count -or $err.Count) {
+    if ($rules -ne @($specs).Count -or $still.Count -or $err.Count -or $gd -ne 'on') {
         # rule ไม่อยู่ใน ActiveStore = GPO ไม่รับ local rule -> กักไม่ติด
         Write-IsoLog "FAIL isolate: $msg"
         return 1
@@ -257,11 +398,14 @@ function Invoke-Isolate {
 }
 
 function Invoke-Release {
+    # ถอน task ก่อนลบ rule : guard ที่ยังอยู่จะสร้าง rule คืน
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     $saved = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
     $prev = @("$($saved.PrevOff)" -split ',' | Where-Object { $_ })
     if ($prev.Count) { Set-NetFirewallProfile -Profile $prev -Enabled False }
     if ($saved) { Remove-Item -Path $RegPath -Force }
+    Remove-Item -Path $AlertPath -Force -ErrorAction SilentlyContinue
     $rules = Get-ActiveRuleCount
     if ($rules) { Write-IsoLog "FAIL release: rules=$rules still active"; return 1 }
     Write-IsoLog "OK release: rules=0 restored_off=$($prev -join ',')"
@@ -271,7 +415,8 @@ function Invoke-Release {
 function Invoke-Status {
     $saved = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
     $since = if ($saved) { $saved.IsolatedAt } else { '-' }
-    Write-IsoLog ("STATUS isolated={0} rules={1} since={2} profiles_off={3}" -f [bool]$saved, (Get-ActiveRuleCount), $since, ((Get-ActiveOffProfiles) -join ','))
+    Write-IsoLog ("STATUS isolated={0} rules={1} since={2} profiles_off={3} guard={4}" -f [bool]$saved, (Get-ActiveRuleCount), $since,
+        ((Get-ActiveOffProfiles) -join ','), (Get-GuardInfo))
     0
 }
 
@@ -292,21 +437,32 @@ $fromAr = -not $Action
 $act = if ($fromAr) { Get-ArAction } else { $Action }
 if (-not $act) {
     if ($fromAr -and [Console]::IsInputRedirected) { Write-IsoLog 'SKIP: no action in AR input' ; exit 0 }
-    Write-Host 'usage: ssjmuk-isolate.ps1 -Action isolate|release|status|plan'
+    Write-Host 'usage: ssjmuk-isolate.ps1 -Action isolate|release|status|plan|guard|verify'
     exit 2
 }
-if ($act -notin 'isolate', 'release', 'status', 'plan') { Write-IsoLog 'SKIP: unknown action' ; exit 0 }
+if ($act -notin 'isolate', 'release', 'status', 'plan', 'guard', 'verify') { Write-IsoLog 'SKIP: unknown action' ; exit 0 }
 
+# lock เดียว : guard ที่รันค้างกลาง release ต้องไม่สร้าง rule คืนหลังถูกลบ
+$mtx = $null
+if ($act -in 'isolate', 'release', 'guard', 'verify') {
+    # เปิด mutex ที่ SYSTEM สร้างไม่ได้ (admin ปลดทาง VNC) -> ทำต่อแบบไม่ lock : ทางปลดสำรองต้องไม่ล้มเพราะ lock
+    try { $mtx = New-Object System.Threading.Mutex($false, $LockName) } catch { $mtx = $null }
+    if ($mtx) { try { [void]$mtx.WaitOne(120000) } catch [System.Threading.AbandonedMutexException] {} }
+}
 try {
     $rc = switch ($act) {
         'isolate' { Invoke-Isolate }
         'release' { Invoke-Release }
         'status'  { Invoke-Status }
         'plan'    { Invoke-ShowPlan }
+        'guard'   { Invoke-Guard }
+        'verify'  { Invoke-Verify }
     }
 } catch {
     Write-IsoLog "FAIL $act error: $($_.Exception.Message)"
     $rc = 1
+} finally {
+    if ($mtx) { try { $mtx.ReleaseMutex() } catch {}; $mtx.Dispose() }
 }
 # ISOLATE SCRIPT ENDED
 exit ([int]@($rc)[-1])

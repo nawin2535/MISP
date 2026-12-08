@@ -1,5 +1,5 @@
 ﻿<#
-client-hygiene.ps1 - Step 11 ของ ssjmuk-task.ps1 (SYSTEM ทุกวัน 10:00) ดูแลเครื่องลูกข่าย 3 เรื่อง
+client-hygiene.ps1 - Step 11 ของ ssjmuk-task.ps1 (SYSTEM ทุกวัน 10:00) ดูแลเครื่องลูกข่าย 4 เรื่อง
 repo นี้เป็น public: ไม่มีรหัส / IP / ชื่อเครื่อง ; เป้ารายเครื่องใช้ agent ID (คำแรกของ client.keys) เท่านั้น
 
 1. browser   Chrome / Edge แบบติดตั้งทั้งเครื่อง ต่ำกว่า KEV ($ChromeMin / $EdgeMin) -> สั่ง updater ทำงานทันที
@@ -9,6 +9,8 @@ repo นี้เป็น public: ไม่มีรหัส / IP / ชื่�
              export .reg -> ลบ NoAutoUpdate -> service Disabled เป็น Manual -> UsoClient StartScan
 3. proxyware agent ใน $ProxywareAgents: dfir Verify -> RESIDUE = Triage (ครั้งเดียว) -> remove -Apply -Unattended -> Verify
              สคริปต์ชุดเดียวกับคู่มือ (โฟลเดอร์ pup/ ของ repo นี้) pin SHA256 ; CLEAN = จด marker แล้วตรวจซ้ำทุก $PxRecheckDays วัน
+4. actions   งานรายเครื่องที่รู้แผนล่วงหน้า (แทนการนัด VNC): $Actions -> โหลด actions/<ไฟล์> ตรวจ SHA256 -> รันจนสำเร็จ 1 ครั้ง
+             (exit 0 = จด marker ; ไม่สำเร็จลองใหม่รอบถัดไป สูงสุด $ActMaxTries) ; สคริปต์เขียนผล 1 บรรทัด ASCII ขึ้นการ์ด act[...]
 ไฟล์ที่ SYSTEM รัน / backup / หลักฐาน อยู่ใต้ Program Files\SSJMUK (ผู้ใช้ทั่วไปเขียนไม่ได้)
   ไม่ใช้ C:\CSOC-DFIR แบบรันมือ: โฟลเดอร์ใต้ C:\ ผู้ใช้ทุกคนแก้ได้ = สลับสคริปต์ก่อน SYSTEM รันได้
 output ASCII อย่างเดียว: ssjmuk-task อ่าน stdout ด้วย codepage ของเครื่อง ; บรรทัด SUMMARY ขึ้นการ์ด Discord (มี WARN = ไอคอนเตือน)
@@ -29,7 +31,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $LogPath) { $LogPath = Join-Path $PSScriptRoot 'logs\client-hygiene.log' }
-$HygieneVersion  = 'v1 2026-12-04'
+$HygieneVersion  = 'v1 2026-12-08'
 # KEV CVE-2026-125350 (0-optimize-claude/radar/advisories.json ของ CSOC) ; KEV ตัวถัดไป = แก้ 2 ค่านี้
 $ChromeMin       = [version]'157.0.8103.50'
 $EdgeMin         = [version]'157.0.0.0'
@@ -51,6 +53,16 @@ $PxPins = [ordered]@{
     'proxyware-dfir.ps1'   = '408F658229ECDDE178F4F84CAD5693465433AA095C37679C4F2DEA238394E8D5'
     'proxyware-remove.ps1' = '157ECB8B56D448896AD63567B29C06F8664DF0D73ED42ACC7C400C8CA49F05AD'
 }
+# งานใหม่ = ไฟล์ใน actions/ + 1 แถว (Id ห้ามซ้ำของเดิม ; แก้สคริปต์แล้วต้องรันใหม่ = เปลี่ยน Id)
+$ActMaxTries = 5
+$Actions = @(
+    @{ Id = 'scanfw1'; Agents = @('085'); File = '20261208-scanner-fw.ps1'
+       Sha = '9C5F2179F4940E54FB99DA8DCE5C501E691E01C8A50A8F37FA3F7C0E7681BB33' }
+    @{ Id = 'inst1'; Agents = @('053', '123'); File = '20261208-installer-clean.ps1'
+       Sha = '3A3B51658655CD107237AC776A319BFEBCBC627CCF159094D40D01C801D1788B' }
+    @{ Id = 'vnclog1'; Agents = @('111'); File = '20261208-vnc-log.ps1'
+       Sha = 'DBAC97902B4BCD1B063CADEEA4EEAF5614EF49A35C373B8F78C0F8DE9FCE93A8' }
+)
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
 # service / task / updater / UsoClient แตะเฉพาะตอนรันจริง (RegRoot = HKLM) ; test ใช้ HKCU แตะแค่ registry ทดสอบ
@@ -472,6 +484,26 @@ function Invoke-Proxyware {
     }
 }
 
+# ---------------------------------------------------------------- 4. actions (งานรายเครื่อง)
+function Invoke-Action($A) {
+    if ($script:AgentId -notin $A.Agents -or (Get-State "Act-$($A.Id)")) { return }
+    $tries = [int](Get-State "ActTry-$($A.Id)")
+    if ($tries -ge $ActMaxTries) { Add-HyWarn "act-$($A.Id)-gaveup"; return }
+    if ($Check) { $script:Parts.Add("act[$($A.Id) would-run]"); return }
+    $dir = Join-Path $StateDir 'actions'
+    Initialize-SecureDir $dir
+    $ps1 = Join-Path $dir $A.File
+    if (-not (Save-PinnedFile "actions/$($A.File)" $ps1 $A.Sha)) { Add-HyWarn "act-$($A.Id)-download"; return }
+    Set-State "ActTry-$($A.Id)" "$($tries + 1)"
+    $res = Join-Path $dir "$($A.Id).result.txt"
+    Remove-Item -LiteralPath $res -Force -ErrorAction SilentlyContinue
+    $rc = Invoke-PxChild $ps1 ('-ResultPath "{0}" -BackupDir "{1}"' -f $res, $dir) 300
+    $txt = if (Test-Path -LiteralPath $res) { "$(Get-Content -LiteralPath $res -TotalCount 1)" } else { 'no-result' }
+    if ($rc -eq 0) { Set-State "Act-$($A.Id)" $Today.ToString('yyyy-MM-dd', $Inv) } else { Add-HyWarn "act-$($A.Id)-exit$rc" }
+    Write-HyLog "action $($A.Id) exit=$rc $txt"
+    $script:Parts.Add("act[$($A.Id) $txt]")
+}
+
 # ---------------------------------------------------------------- main
 function Format-Summary {
     $id = if ($script:AgentId) { $script:AgentId } else { '?' }
@@ -485,7 +517,10 @@ function Invoke-Main {
     $script:Svc = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Write-HyLog "start $HygieneVersion id=$script:AgentId check=$Check live=$script:Live"
-    # แต่ละส่วนล้มแยกกัน: error ของส่วนหนึ่งไม่หยุดอีกส่วน
+    # แต่ละส่วนล้มแยกกัน: error ของส่วนหนึ่งไม่หยุดอีกส่วน ; actions มาก่อน = ผลไม่ถูกตัดท้ายการ์ด
+    foreach ($a in $Actions) {
+        try { Invoke-Action $a } catch { Add-HyWarn "act-$($a.Id)-error"; Write-HyLog "action $($a.Id) error: $($_.Exception.Message)" }
+    }
     foreach ($b in $Browsers) {
         try { Invoke-Browser $b } catch { Add-HyWarn "$($b.Name)-error"; Write-HyLog "$($b.Name) error: $($_.Exception.Message)" }
     }

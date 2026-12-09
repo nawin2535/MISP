@@ -31,6 +31,11 @@ $DiscordWebhookUrl = "https://discord.com/api/webhooks/1485825229547901110/tGVBh
 $VersionWazuh  = "4.14.11"
 $URL_Download  = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.11-1.msi"
 
+# Step 5: restart WazuhSvc = fim.db ตั้งต้นใหม่ (สแกนแรกหลัง start ไม่ออก alert) -> registry ที่ถูกแก้ระหว่างสแกนเช้า
+# (resume จาก Fast Startup) กับ 10:00 หายจาก FIM (เคส 32.100 2 ธ.ค. 2569 ; วัด 3 ธ.ค. 2569: 57 เครื่องสแกนเช้าออก alert ได้)
+# "dry-run" = คิดเหตุผลขึ้นการ์ดแต่ยัง restart ทุกรอบ ; "enforce" = restart เฉพาะเมื่อมีเหตุ (ท่อน AGENTRESTART)
+$Step5Mode = "dry-run"
+
 # Step 9: VNC helpdesk - รหัส/IP/port/Targets มาจาก Wazuh shared (agent group) ไม่อยู่ใน repo public
 # ไม่มีไฟล์นี้ = ยังไม่เปิดใช้ -> ข้าม ; MSI pin SHA256 ใน deploy-vnc.ps1
 $VncConfigPath = "${env:ProgramFiles(x86)}\ossec-agent\shared\ssjmuk-vnc.SECRET"
@@ -163,6 +168,9 @@ function Send-DiscordSummary {
         # เพิ่ม version info สำหรับ Step 7
         if ($_.Name -eq "Step7-UpgradeWazuhAgent" -and $script:WazuhVersionInfo) {
             $line += " [$script:WazuhVersionInfo]"
+        }
+        if ($_.Name -eq "Step5-RestartWazuhService" -and $script:Step5Info) {
+            $line += " [$script:Step5Info]"
         }
         # เพิ่มสถานะติดตั้ง CA (installed / already trusted / failed)
         if ($_.Name -eq "CATrustDeploy" -and $script:CATrustInfo) {
@@ -763,8 +771,7 @@ function Invoke-Step4-DownloadActiveResponse {
 #      sysmon-config). บังคับ pull setup มาด้วย = เครื่องที่ไฟล์หาย/เก่า ก็กู้ task ได้
 #      (guard เรียก setup สร้าง task คืน - ต้องมีคู่กัน จึง atomic ทั้งคู่)
 #   2. แทรก local wodle เข้า ossec.conf ถ้ายังไม่มี (idempotent, ไม่ restart)
-# ไม่ restart เอง - วางก่อน Step5 เพื่อให้ Step5 restart ที่มีอยู่แล้ว load wodle
-# (WazuhSvc ถูก restart 3 รอบ/วันอยู่แล้ว: Step5/Step7/Step8 - ไม่เพิ่มรอบใหม่)
+# ไม่ restart เอง - วางก่อน Step5 : ossec.conf ใหม่กว่า process agent = Step5 restart ให้ (ท่อน AGENTRESTART)
 # ============================================================================
 function Invoke-GuardSelfHeal {
     Write-Log "========================================" "INFO"
@@ -894,6 +901,44 @@ function Invoke-CATrustDeploy {
     }
 }
 
+# AGENTRESTART-BEGIN
+# ตัดสินว่า Step5 ต้อง restart ไหม แบบไม่เก็บ state : config ถูกเขียนหลัง process เริ่ม = agent ยังไม่ได้โหลด (รวม wodle
+# ที่ guard แทรก / แก้นอกรอบ) ; agent.conf จาก manager ไม่ต้องดู (agent restart เองเมื่อ merged.mg เปลี่ยน)
+# agent หลุด / keepalive เก่า = restart เพื่อกู้ (แทนหน้าที่เดิมของ restart รายวันที่ไม่มีบันทึกเหตุผล) ; อ่านค่าไม่ได้ = restart
+# smoke: repo CSOC vnc-helpdesk\tests\test-step5-restart.ps1
+function Get-AgentRestartReason {
+    param(
+        [string]$ServiceStatus,
+        $ProcStart,
+        [datetime[]]$ConfWrites,
+        [string]$StateText,
+        [datetime]$Now,
+        [int]$StaleMinutes = 30
+    )
+    if ($ServiceStatus -ne 'Running') { return "service $ServiceStatus" }
+    if (-not $ProcStart) { return 'agent process start unknown' }
+    foreach ($w in @($ConfWrites)) { if ($w -gt $ProcStart) { return 'config changed' } }
+    if (-not $StateText) { return 'state file unreadable' }
+    $st = [regex]::Match($StateText, "(?m)^status='([^']*)'")
+    if (-not $st.Success) { return 'agent status unknown' }
+    if ($st.Groups[1].Value -ne 'connected') { return "agent $($st.Groups[1].Value)" }
+    $ka = [regex]::Match($StateText, "(?m)^last_keepalive='([^']+)'")
+    $t = [datetime]::MinValue
+    $ok = $ka.Success -and [datetime]::TryParseExact($ka.Groups[1].Value, 'yyyy-MM-dd HH:mm:ss',
+        [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$t)
+    if (-not $ok) { return 'keepalive unknown' }
+    $age = [int](($Now - $t).TotalMinutes)
+    if ($age -gt $StaleMinutes) { return "keepalive stale $age min" }
+    return ''
+}
+
+# 8b เดิม rotate ทุกวัน (ไฟล์ว่างที่ 8b สร้างเองตอน 10:xx = วันรุ่งขึ้นเก่ากว่าวันนี้เสมอ) -> stop WazuhSvc ทุกวัน = FIM ตั้งต้นใหม่
+# AR log โตช้า (เครื่อง admin ใหญ่สุด 86 KB) -> rotate เฉพาะไฟล์ >= 1 MB
+function Test-ArLogRotateNeeded([long]$Length, [datetime]$LastWrite, [datetime]$Today, [long]$MinBytes = 1MB) {
+    return ($Length -gt 0) -and ($Length -ge $MinBytes) -and ($LastWrite.Date -lt $Today.Date)
+}
+# AGENTRESTART-END
+
 function Invoke-Step5-RestartService {
     Write-Log "========================================" "INFO"
     Write-Log "Step 5: Restart Wazuh Service" "INFO"
@@ -969,6 +1014,35 @@ function Invoke-Step5-RestartService {
 
     Write-Log "Failed to restart '$ServiceName' after $MaxServiceRetries attempts" "ERROR"
     return $false
+}
+
+# main เรียกตัวนี้ ; Step7 เรียก Invoke-Step5-RestartService ตรง (หลังอัปเกรดต้อง restart เสมอ)
+function Invoke-Step5-RestartIfNeeded {
+    $AgentDir = "${env:ProgramFiles(x86)}\ossec-agent"
+    $Svc = Get-Service -Name "WazuhSvc" -ErrorAction SilentlyContinue
+    $SvcStatus = if ($Svc) { [string]$Svc.Status } else { 'missing' }
+    $ProcStart = $null
+    try { $ProcStart = (Get-Process -Name "wazuh-agent" -ErrorAction Stop | Select-Object -First 1).StartTime } catch {}
+    $Writes = @()
+    foreach ($f in @("ossec.conf", "local_internal_options.conf")) {
+        $p = Join-Path $AgentDir $f
+        if (Test-Path $p) { $Writes += (Get-Item $p).LastWriteTime }
+    }
+    $StateText = $null
+    try { $StateText = Get-Content -Path (Join-Path $AgentDir "wazuh-agent.state") -Raw -ErrorAction Stop } catch {}
+    $Reason = Get-AgentRestartReason -ServiceStatus $SvcStatus -ProcStart $ProcStart -ConfWrites $Writes -StateText $StateText -Now (Get-Date)
+
+    if ($Reason) {
+        $script:Step5Info = "restart: $Reason"
+    } elseif ($Step5Mode -ne "enforce") {
+        $script:Step5Info = "would-skip (dry-run)"
+    } else {
+        $script:Step5Info = "skip: no change"
+        Write-Log "Step 5: no config change, agent connected (started $ProcStart) - skip restart, keep FIM baseline" "SUCCESS"
+        return $true
+    }
+    Write-Log "Step 5 decision: $script:Step5Info (mode=$Step5Mode)" "INFO"
+    return Invoke-Step5-RestartService
 }
 
 function Invoke-Step6-BlockFoxitFirewall {
@@ -1256,10 +1330,9 @@ function Invoke-Step8-RotateLogs {
 
         # Rotate the live log if it exists and was last written before today
         if (Test-Path $LiveLog) {
-            $LiveLogDate = (Get-Item $LiveLog).LastWriteTime.Date
-            $TodayDate   = (Get-Date).Date
+            $LiveItem = Get-Item $LiveLog
 
-            if ($LiveLogDate -lt $TodayDate) {
+            if (Test-ArLogRotateNeeded -Length $LiveItem.Length -LastWrite $LiveItem.LastWriteTime -Today (Get-Date)) {
                 $ArchiveName = "active-responses.log.$((Get-Item $LiveLog).LastWriteTime.ToString('yyyyMMdd'))"
                 $ArchivePath = Join-Path $ArDir $ArchiveName
 
@@ -1307,7 +1380,7 @@ function Invoke-Step8-RotateLogs {
                     }
                 }
             } else {
-                Write-Log "8b: active-responses.log is from today - no rotation needed" "INFO"
+                Write-Log "8b: active-responses.log $($LiveItem.Length) bytes (< 1 MB or from today) - no rotation, WazuhSvc not stopped" "INFO"
             }
         } else {
             Write-Log "8b: active-responses.log not found at $LiveLog" "INFO"
@@ -1745,13 +1818,13 @@ try {
         $ScriptResults.Add(@{ Name = "Step4-DownloadActiveResponse"; Success = $Step4Result; Required = $false })
         if (-not $Step4Result) { Write-Log "Step 4 failed (non-critical)" "WARNING" }
 
-        # Guard self-heal (ก่อน Step5: แทรก wodle เฉยๆ -> Step5 restart load ให้ ไม่เพิ่มรอบ restart)
+        # Guard self-heal (ก่อน Step5: แทรก wodle เฉยๆ -> ossec.conf ใหม่กว่า process = Step5 restart load ให้)
         $GuardResult = Invoke-GuardSelfHeal
         $ScriptResults.Add(@{ Name = "GuardSelfHeal"; Success = $GuardResult; Required = $false })
         if (-not $GuardResult) { Write-Log "Guard self-heal failed (non-critical)" "WARNING" }
 
         # Step 5
-        $Step5Result = Invoke-Step5-RestartService
+        $Step5Result = Invoke-Step5-RestartIfNeeded
         $ScriptResults.Add(@{ Name = "Step5-RestartWazuhService"; Success = $Step5Result; Required = $false })
         if (-not $Step5Result) { Write-Log "Step 5 failed (non-critical)" "WARNING" }
 

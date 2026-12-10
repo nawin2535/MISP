@@ -62,6 +62,8 @@ $Actions = @(
        Sha = '3A3B51658655CD107237AC776A319BFEBCBC627CCF159094D40D01C801D1788B' }
     @{ Id = 'vnclog1'; Agents = @('111'); File = '20261208-vnc-log.ps1'
        Sha = 'DBAC97902B4BCD1B063CADEEA4EEAF5614EF49A35C373B8F78C0F8DE9FCE93A8' }
+    @{ Id = 'vmtools1'; Agents = @('127'); File = '20261210-vmtools-remove.ps1'
+       Sha = 'D937181DFB7E9D3FE750EFF7939E821569BB3576674A0890BFAC86251ED33851' }
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

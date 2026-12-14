@@ -34,7 +34,8 @@ $URL_Download  = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.11-1.m
 # Step 5: restart WazuhSvc = fim.db ตั้งต้นใหม่ (สแกนแรกหลัง start ไม่ออก alert) -> registry ที่ถูกแก้ระหว่างสแกนเช้า
 # (resume จาก Fast Startup) กับ 10:00 หายจาก FIM (เคส 32.100 2 ธ.ค. 2569 ; วัด 3 ธ.ค. 2569: 57 เครื่องสแกนเช้าออก alert ได้)
 # "dry-run" = คิดเหตุผลขึ้นการ์ดแต่ยัง restart ทุกรอบ ; "enforce" = restart เฉพาะเมื่อมีเหตุ (ท่อน AGENTRESTART)
-$Step5Mode = "dry-run"
+# enforce 14 ธ.ค. 2569: dry-run 11-14 ธ.ค. would-skip 204 / restart 45 (pending 19, disconnected 16, Stopped 5, config 4, keepalive 1) ตรงเหตุที่ออกแบบทุกใบ
+$Step5Mode = "enforce"
 
 # Step 9: VNC helpdesk - รหัส/IP/port/Targets มาจาก Wazuh shared (agent group) ไม่อยู่ใน repo public
 # ไม่มีไฟล์นี้ = ยังไม่เปิดใช้ -> ข้าม ; MSI pin SHA256 ใน deploy-vnc.ps1

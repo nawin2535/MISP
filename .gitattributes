@@ -2,3 +2,5 @@
 pup/** -text
 # actions/ ถูก pin SHA256 แบบเดียวกัน
 actions/** -text
+# run-ssjmuk-task.bat: cmd อ่าน bat ที่ขึ้นบรรทัด LF + อักษรไทยผิดตำแหน่ง (cp 65001 / 874) -> เก็บ CRLF ตรง ๆ ให้ GitHub raw ส่ง CRLF
+run-ssjmuk-task.bat -text

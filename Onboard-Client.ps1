@@ -337,7 +337,13 @@ Invoke-Step 'verify' {
     for ($i = 0; $i -lt 20 -and $agentId -and (Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -ne 'Running'; $i++) { Start-Sleep -Seconds 3 }
     Add-Check 'WazuhSvc' ((Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running')
     Add-Check 'Sysmon' (@(Get-Service Sysmon64, Sysmon -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' }).Count -gt 0)
-    $cf = @((Join-Path $AgentDir 'ossec.conf'), (Join-Path $AgentDir 'shared\agent.conf')) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { [IO.File]::ReadAllText($_) }
+    # shared agent.conf มาถึงหลังลงทะเบียนราว 1 นาที -> รอได้ถึง 3 นาทีก่อนตัดสิน
+    for ($i = 0; $i -le 36; $i++) {
+        $cf = @((Join-Path $AgentDir 'ossec.conf'), (Join-Path $AgentDir 'shared\agent.conf')) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { [IO.File]::ReadAllText($_) }
+        if (-not $agentId -or (Test-SysmonChannel @($cf))) { break }
+        if ($i -eq 0) { Write-Log '  waiting for the group settings from the manager (up to 3 minutes)...' }
+        Start-Sleep -Seconds 5
+    }
     Add-Check 'sysmon-log' (Test-SysmonChannel @($cf)) 'Sysmon channel in ossec.conf / shared agent.conf'
     Add-Check 'task' ([bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue))
     $ok = Test-ResultOk $agentId $checks

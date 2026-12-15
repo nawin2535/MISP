@@ -16,7 +16,7 @@ $V1Name = 'v1_AgentInstallScript-sysmon-wazuh-activeresponse.ps1'
 $CopyExcludeDirs = @('.git', 'onboard', 'logs', 'dfir-found', 'dfir-tmp', '_incident-oneoff', '_bck_files', 'var-ossec-etc',
     'requirement-update-script', 'wazuh-export-log', 'diagram-project')
 $CopyExcludeFiles = @('README2.md', 'tmp-command.md', 'CLAUDE.md', '*.SECRET', '*.msi', '*_bck*', '*.bak*', 'last_jitter.txt')
-$Steps = @('copy', 'preflight', 'guard', 'password', 'msi', 'msiexec', 'authd', 'v1', 'enroll', 'cleanup', 'fleet-task', 'schedule', 'verify')
+$Steps = @('guard', 'copy', 'preflight', 'password', 'msi', 'msiexec', 'authd', 'v1', 'enroll', 'cleanup', 'fleet-task', 'schedule', 'verify')
 
 function Get-MacInfo([string]$Mac) {
     $h = ($Mac -replace '[\s:\-\.]', '').ToUpper()
@@ -145,7 +145,7 @@ function Stop-Onboard([string]$Msg) {
         try {
             Write-JsonFile (Join-Path $OnbDir "$HostName.result.json") (New-FailResult $HostName "$($J.agent_name)" $script:CurStep $Msg)
             Copy-Item -LiteralPath $script:LogPath -Destination (Join-Path $OnbDir "$HostName.onboard.log") -Force
-            Write-Log "เขียน result.json (ไม่สำเร็จ) ลง USB แล้ว -> ที่เครื่อง admin กด 'หลังติดตั้ง: โหลด result.json'" Yellow
+            Write-Log "เขียน result.json (ไม่สำเร็จ) ลง USB แล้ว -> ที่เครื่อง admin กดปุ่ม 5 โหลดผลติดตั้ง" Yellow
         } catch { Write-Log "เขียน result.json ไม่ได้: $($_.Exception.Message)" Red }
     }
     exit 1
@@ -193,6 +193,14 @@ function Add-Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
     Write-Log ('  {0,-12} {1} {2}' -f $Name, $(if ($Ok) { 'ok' } else { 'FAIL' }), $Detail) $(if ($Ok) { 'Green' } else { 'Red' })
 }
 
+# guard ก่อน copy: เครื่องที่มี agent แล้วต้องไม่ถูกเขียนทับไฟล์ใด ๆ
+Invoke-Step 'guard' {
+    $svc = Get-Service WazuhSvc -ErrorAction SilentlyContinue
+    $keys = Join-Path $AgentDir 'client.keys'
+    $id = if (Test-Path -LiteralPath $keys) { Get-AgentIdFromKeys ([IO.File]::ReadAllText($keys)) } else { '' }
+    if ($svc -and $id -and -not $Force) { Stop-Onboard "เครื่องนี้ลงทะเบียนแล้ว (agent ID $id) - ถ้าตั้งใจลงใหม่ รันด้วย -Force" }
+    $script:hasSvc = [bool]$svc
+}
 Invoke-Step 'copy' {
     $out = & robocopy.exe @(Get-RobocopyArgs $UsbDir $Dest)
     if ($LASTEXITCODE -ge 8) { $out | Select-Object -Last 15 | ForEach-Object { Write-Log "  $_" }; Stop-Onboard "robocopy ล้ม (exit $LASTEXITCODE)" }
@@ -204,13 +212,6 @@ Invoke-Step 'preflight' {
     $bad = @()
     foreach ($n in $need) { $ok = Test-TcpPort $n[0] $n[1]; Write-Log ('  {0}:{1} {2}' -f $n[0], $n[1], $(if ($ok) { 'ok' } else { 'ไม่ผ่าน' })); if (-not $ok) { $bad += "$($n[0]):$($n[1])" } }
     if ($bad.Count) { Stop-Onboard "ต่อไม่ได้: $($bad -join ', ') -> ที่เครื่อง admin ยังไม่ paste CLI ชุด 1 / IP เครื่องนี้ไม่ตรงที่จอง (ipconfig /release + /renew)" }
-}
-Invoke-Step 'guard' {
-    $svc = Get-Service WazuhSvc -ErrorAction SilentlyContinue
-    $keys = Join-Path $AgentDir 'client.keys'
-    $id = if (Test-Path -LiteralPath $keys) { Get-AgentIdFromKeys ([IO.File]::ReadAllText($keys)) } else { '' }
-    if ($svc -and $id -and -not $Force) { Stop-Onboard "เครื่องนี้ลงทะเบียนแล้ว (agent ID $id) - ถ้าตั้งใจลงใหม่ รันด้วย -Force" }
-    $script:hasSvc = [bool]$svc
 }
 Invoke-Step 'password' {
     $s = Read-Host -AsSecureString 'รหัสลงทะเบียน Wazuh (ตัวอักษรไม่แสดง)'
@@ -295,6 +296,6 @@ Invoke-Step 'verify' {
     $res = New-ResultRecord $HostName $J.agent_name $agentId $checks
     Write-JsonFile (Join-Path $OnbDir "$HostName.result.json") $res
     Copy-Item -LiteralPath $script:LogPath -Destination (Join-Path $OnbDir "$HostName.onboard.log") -Force
-    Write-Log "ผล: $(if ($res.ok) { 'สำเร็จ' } else { 'ไม่สำเร็จ' }) -> เสียบ USB ที่เครื่อง admin กด 'หลังติดตั้ง: โหลด result.json'" $(if ($res.ok) { 'Green' } else { 'Red' })
+    Write-Log "ผล: $(if ($res.ok) { 'สำเร็จ' } else { 'ไม่สำเร็จ' }) -> เสียบ USB ที่เครื่อง admin กดปุ่ม 5 โหลดผลติดตั้ง" $(if ($res.ok) { 'Green' } else { 'Red' })
 }
 if ($DryRun) { Write-Log 'dry-run จบ (ไม่ได้แตะเครื่อง)' Cyan }

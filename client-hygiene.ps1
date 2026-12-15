@@ -1,5 +1,5 @@
 ﻿<#
-client-hygiene.ps1 - Step 11 ของ ssjmuk-task.ps1 (SYSTEM ทุกวัน 10:00) ดูแลเครื่องลูกข่าย 4 เรื่อง
+client-hygiene.ps1 - Step 11 ของ ssjmuk-task.ps1 (SYSTEM ทุกวัน 10:00) ดูแลเครื่องลูกข่าย 5 เรื่อง
 repo นี้เป็น public: ไม่มีรหัส / IP / ชื่อเครื่อง ; เป้ารายเครื่องใช้ agent ID (คำแรกของ client.keys) เท่านั้น
 
 1. browser   Chrome / Edge แบบติดตั้งทั้งเครื่อง ต่ำกว่า KEV ($ChromeMin / $EdgeMin) -> สั่ง updater ทำงานทันที
@@ -11,6 +11,7 @@ repo นี้เป็น public: ไม่มีรหัส / IP / ชื่�
              สคริปต์ชุดเดียวกับคู่มือ (โฟลเดอร์ pup/ ของ repo นี้) pin SHA256 ; CLEAN = จด marker แล้วตรวจซ้ำทุก $PxRecheckDays วัน
 4. actions   งานรายเครื่องที่รู้แผนล่วงหน้า (แทนการนัด VNC): $Actions -> โหลด actions/<ไฟล์> ตรวจ SHA256 -> รันจนสำเร็จ 1 ครั้ง
              (exit 0 = จด marker ; ไม่สำเร็จลองใหม่รอบถัดไป สูงสุด $ActMaxTries) ; สคริปต์เขียนผล 1 บรรทัด ASCII ขึ้นการ์ด act[...]
+5. enroll    ลบไฟล์ใช้ครั้งเดียวของขั้นลงทะเบียน agent เมื่อ agent มี ID และต่อ manager อยู่ (ไม่ต่อ = รอรอบถัดไป)
 ไฟล์ที่ SYSTEM รัน / backup / หลักฐาน อยู่ใต้ Program Files\SSJMUK (ผู้ใช้ทั่วไปเขียนไม่ได้)
   ไม่ใช้ C:\CSOC-DFIR แบบรันมือ: โฟลเดอร์ใต้ C:\ ผู้ใช้ทุกคนแก้ได้ = สลับสคริปต์ก่อน SYSTEM รันได้
 output ASCII อย่างเดียว: ssjmuk-task อ่าน stdout ด้วย codepage ของเครื่อง ; บรรทัด SUMMARY ขึ้นการ์ด Discord (มี WARN = ไอคอนเตือน)
@@ -31,7 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $LogPath) { $LogPath = Join-Path $PSScriptRoot 'logs\client-hygiene.log' }
-$HygieneVersion  = 'v1 2026-12-08'
+$HygieneVersion  = 'v1 2026-12-15'
 # KEV CVE-2026-125350 (0-optimize-claude/radar/advisories.json ของ CSOC) ; KEV ตัวถัดไป = แก้ 2 ค่านี้
 $ChromeMin       = [version]'157.0.8103.50'
 $EdgeMin         = [version]'157.0.0.0'
@@ -506,6 +507,25 @@ function Invoke-Action($A) {
     $script:Parts.Add("act[$($A.Id) $txt]")
 }
 
+# ---------------------------------------------------------------- 5. enroll
+# agent อ่านไฟล์นี้ตอนลงทะเบียนเท่านั้น ; ไม่อ่าน / ไม่ log / ไม่ backup เนื้อไฟล์ (ต้นฉบับอยู่ฝั่ง manager)
+# เช็ค connected ก่อน: key ที่ manager ไม่รับ = agent กำลังลงทะเบียนใหม่ ลบตอนนั้นจะหลุดถาวร
+function Clear-EnrollFile([string]$Dir, [int]$WaitSec = 30) {
+    if (-not $Dir) {
+        if (-not $script:Live -and -not $Check) { return }
+        $Dir = Join-Path ${env:ProgramFiles(x86)} 'ossec-agent'
+    }
+    $f = Join-Path $Dir 'authd.pass'
+    if (-not (Test-Path -LiteralPath $f) -or -not (Get-AgentId (Join-Path $Dir 'client.keys'))) { return }
+    if ($Check) { $script:Parts.Add('enroll[would-clean]'); return }
+    $st = Join-Path $Dir 'wazuh-agent.state'
+    $until = (Get-Date).AddSeconds($WaitSec)   # step ก่อนหน้าอาจเพิ่ง restart agent
+    while (-not ($ok = [bool](Select-String -LiteralPath $st -Pattern "^status='connected'" -Quiet -ErrorAction SilentlyContinue)) -and (Get-Date) -lt $until) { Start-Sleep -Seconds 5 }
+    if (-not $ok) { $script:Parts.Add('enroll[wait]'); Write-HyLog 'enroll: agent not connected, retry next run'; return }
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $f) { Add-HyWarn 'enroll-fail' } else { $script:Parts.Add('enroll[cleaned]'); Write-HyLog 'enroll: cleaned' }
+}
+
 # ---------------------------------------------------------------- main
 function Format-Summary {
     $id = if ($script:AgentId) { $script:AgentId } else { '?' }
@@ -523,6 +543,7 @@ function Invoke-Main {
     foreach ($a in $Actions) {
         try { Invoke-Action $a } catch { Add-HyWarn "act-$($a.Id)-error"; Write-HyLog "action $($a.Id) error: $($_.Exception.Message)" }
     }
+    try { Clear-EnrollFile } catch { Add-HyWarn 'enroll-error'; Write-HyLog "enroll error: $($_.Exception.Message)" }
     foreach ($b in $Browsers) {
         try { Invoke-Browser $b } catch { Add-HyWarn "$($b.Name)-error"; Write-HyLog "$($b.Name) error: $($_.Exception.Message)" }
     }

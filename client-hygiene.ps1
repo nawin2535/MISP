@@ -54,6 +54,7 @@ $PxPins = [ordered]@{
     'proxyware-dfir.ps1'   = '408F658229ECDDE178F4F84CAD5693465433AA095C37679C4F2DEA238394E8D5'
     'proxyware-remove.ps1' = '157ECB8B56D448896AD63567B29C06F8664DF0D73ED42ACC7C400C8CA49F05AD'
 }
+# เป้า = Agents (agent ID) หรือ NameMatch (regex กับชื่อ agent = ทั้งกลุ่ม รวมเครื่องที่ลงใหม่ภายหลัง)
 # งานใหม่ = ไฟล์ใน actions/ + 1 แถว (Id ห้ามซ้ำของเดิม ; แก้สคริปต์แล้วต้องรันใหม่ = เปลี่ยน Id)
 $ActMaxTries = 5
 $Actions = @(
@@ -65,6 +66,10 @@ $Actions = @(
        Sha = 'DBAC97902B4BCD1B063CADEEA4EEAF5614EF49A35C373B8F78C0F8DE9FCE93A8' }
     @{ Id = 'vmtools1'; Agents = @('127'); File = '20261210-vmtools-remove.ps1'
        Sha = 'D937181DFB7E9D3FE750EFF7939E821569BB3576674A0890BFAC86251ED33851' }
+    @{ Id = 'wsearch1'; Agents = @('135'); File = '20261215-wsearch-repair.ps1'
+       Sha = '44C52A326BABBE869B33E1CA9F54C3C7153284BA053061BCA9F68F83FCA29551' }
+    @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'
+       Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
@@ -104,6 +109,13 @@ function Get-AgentId([string]$Path = (Join-Path ${env:ProgramFiles(x86)} 'ossec-
     if (-not (Test-Path -LiteralPath $Path)) { return '' }
     $first = Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction SilentlyContinue
     if ("$first" -match '^\s*(\d{3,})\s') { return $Matches[1] }
+    ''
+}
+
+# ชื่อ agent (คำที่ 2 ของ client.keys) ใช้เลือกกลุ่มเครื่องใน $Actions (NameMatch) เท่านั้น ไม่พิมพ์ลง log / การ์ด
+function Get-AgentName([string]$Path = (Join-Path ${env:ProgramFiles(x86)} 'ossec-agent\client.keys')) {
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    if ("$(Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction SilentlyContinue)" -match '^\s*\d{3,}\s+(\S+)') { return $Matches[1] }
     ''
 }
 
@@ -489,7 +501,8 @@ function Invoke-Proxyware {
 
 # ---------------------------------------------------------------- 4. actions (งานรายเครื่อง)
 function Invoke-Action($A) {
-    if ($script:AgentId -notin $A.Agents -or (Get-State "Act-$($A.Id)")) { return }
+    $hit = $script:AgentId -in $A.Agents -or ($A.NameMatch -and $script:AgentName -match $A.NameMatch)
+    if (-not $hit -or (Get-State "Act-$($A.Id)")) { return }
     $tries = [int](Get-State "ActTry-$($A.Id)")
     if ($tries -ge $ActMaxTries) { Add-HyWarn "act-$($A.Id)-gaveup"; return }
     if ($Check) { $script:Parts.Add("act[$($A.Id) would-run]"); return }
@@ -536,6 +549,7 @@ function Format-Summary {
 
 function Invoke-Main {
     $script:AgentId = if ($AgentId) { $AgentId } else { Get-AgentId }
+    $script:AgentName = if ($AgentId) { '' } else { Get-AgentName }
     $script:Svc = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Write-HyLog "start $HygieneVersion id=$script:AgentId check=$Check live=$script:Live"

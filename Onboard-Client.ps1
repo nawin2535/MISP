@@ -1,6 +1,6 @@
 ﻿<#
 Onboard-Client.ps1 - ติดตั้งเครื่องลูกข่ายใหม่จาก USB (คู่กับโปรแกรมฝั่ง admin) ; เสียบ USB + รันครั้งเดียวจบ
-รัน: คลิกขวา Onboard-Client.cmd บน USB -> Run as administrator
+รัน: คลิกขวา Onboard-Client.cmd (บน USB หรือ copy ทั้งโฟลเดอร์ไปไว้ C:\install-sysmon ก่อนก็ได้) -> Run as administrator
   แสดง MAC -> ถามชื่อ agent / group / รหัส -> รอ admin paste CLI แล้วพิมพ์ IP ที่จอง -> ติดตั้งเองจนจบ -> แสดง agent ID
 ค่าที่ใช้ทุกเครื่อง (manager / รายชื่อ group / MSI) มาจาก onboard\site.json บน USB (ปุ่ม "เตรียม USB" ฝั่ง admin)
 รหัสลงทะเบียนพิมพ์ตอนรัน (ซ่อนตัวอักษร) เขียนลง authd.pass เฉพาะช่วงลงทะเบียนแล้วลบ ไม่ผ่าน argv / log
@@ -43,38 +43,38 @@ function Test-Ipv4([string]$Ip) {
 
 function Test-SiteJson($J) {
     $e = @()
-    if ($J.schema -ne 2) { $e += 'site.json ไม่ใช่ schema 2 (เตรียม USB ใหม่)' }
-    if ("$($J.manager)" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{2,252}$') { $e += 'manager รูปแบบผิด' }
-    if ("$($J.msi_name)" -notmatch '^wazuh-agent-[0-9.]+-\d+\.msi$') { $e += 'msi_name รูปแบบผิด' }
-    if ("$($J.msi_sha256)" -notmatch '^[0-9a-f]{64}$') { $e += 'msi_sha256 รูปแบบผิด' }
-    if (@($J.groups).Count -eq 0 -or @($J.groups | Where-Object { "$_" -notmatch '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' }).Count) { $e += 'groups ว่าง / รูปแบบผิด' }
+    if ($J.schema -ne 2) { $e += 'site.json is not schema 2 (prepare the USB again)' }
+    if ("$($J.manager)" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{2,252}$') { $e += 'site.json: bad manager' }
+    if ("$($J.msi_name)" -notmatch '^wazuh-agent-[0-9.]+-\d+\.msi$') { $e += 'site.json: bad msi_name' }
+    if ("$($J.msi_sha256)" -notmatch '^[0-9a-f]{64}$') { $e += 'site.json: bad msi_sha256' }
+    if (@($J.groups).Count -eq 0 -or @($J.groups | Where-Object { "$_" -notmatch '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' }).Count) { $e += 'site.json: bad groups' }
     return , $e
 }
 
 function Test-ClientAgentName([string]$Name) {
-    if ($Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{2,40}$') { return 'ชื่อ agent ใช้ได้เฉพาะ A-Z a-z 0-9 . _ - ยาว 3-41 ตัว' }
-    if ($Name -notmatch '(?i)(pc|laptop)') { return 'ชื่อ agent ต้องมี pc หรือ laptop' }
+    if ($Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{2,40}$') { return 'Use only A-Z a-z 0-9 . _ - (3-41 characters)' }
+    if ($Name -notmatch '(?i)(pc|laptop)') { return 'Name must contain pc or laptop' }
     return ''
 }
 
 function Read-AgentName([scriptblock]$Ask) {
     for ($i = 0; $i -lt 10; $i++) {
-        $n = "$(& $Ask 'ชื่อ agent (ต้องมี pc หรือ laptop เช่น Somchai-pc-dell)')".Trim()
+        $n = "$(& $Ask 'Agent name (must contain pc or laptop, e.g. Somchai-pc-dell)')".Trim()
         $x = Test-ClientAgentName $n
         if (-not $x) { return $n }
         Write-Host "  $x" -ForegroundColor Yellow
     }
-    throw 'ใส่ชื่อ agent ไม่ถูกเกิน 10 ครั้ง'
+    throw 'No valid agent name after 10 tries'
 }
 
 function Read-GroupChoice([string[]]$Groups, [scriptblock]$Ask) {
     for ($i = 0; $i -lt $Groups.Count; $i++) { Write-Host ('  {0,2}. {1}' -f ($i + 1), ($Groups[$i] -split ',')[0]) }
     for ($t = 0; $t -lt 10; $t++) {
-        $a = "$(& $Ask 'เลขแผนก')".Trim()
+        $a = "$(& $Ask 'Department number')".Trim()
         if ($a -match '^\d{1,3}$' -and [int]$a -ge 1 -and [int]$a -le $Groups.Count) { return $Groups[[int]$a - 1] }
-        Write-Host "  พิมพ์เลข 1-$($Groups.Count)" -ForegroundColor Yellow
+        Write-Host "  Type a number 1-$($Groups.Count)" -ForegroundColor Yellow
     }
-    throw 'เลือกแผนกไม่ถูกเกิน 10 ครั้ง'
+    throw 'No valid department after 10 tries'
 }
 
 function Get-EnrollInfo([string]$ConfText) {
@@ -107,9 +107,11 @@ function Get-MsiArgs([string]$Msi, [string]$Manager, [string]$AgentName, [string
         "WAZUH_AGENT_GROUP=`"$Groups`"", '/l*v', "`"$LogPath`"")
 }
 
+function Get-MissingFiles([string]$Dir) { return @($NeedFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Dir $_)) }) }
+
 function Copy-NeedFiles([string]$Src, [string]$Dst) {
-    $miss = @($NeedFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Src $_)) })
-    if ($miss.Count) { throw "USB ขาดไฟล์: $($miss -join ', ') - เตรียม USB ใหม่" }
+    $miss = @(Get-MissingFiles $Src)
+    if ($miss.Count) { throw "Missing files: $($miss -join ', ') - prepare the USB again" }
     [void](New-Item -ItemType Directory -Force -Path $Dst)
     foreach ($f in $NeedFiles) { Copy-Item -LiteralPath (Join-Path $Src $f) -Destination (Join-Path $Dst $f) -Force -ErrorAction Stop }
 }
@@ -149,6 +151,7 @@ if ($LibOnly) { return }
 # ===================== main =====================
 $OnbDir = Join-Path $UsbDir 'onboard'
 $script:LogPath = $null
+# ข้อความบนจอ = อังกฤษล้วน: console ของ Windows ส่วนใหญ่ไม่มี glyph ไทย (ขึ้นเป็นกล่อง ; เครื่องจริง 15 ธ.ค. 69)
 function Write-Log([string]$Msg, [string]$Color = 'Gray') {
     $line = '{0} {1}' -f (Get-Date).ToString('HH:mm:ss'), $Msg
     Write-Host $line -ForegroundColor $Color
@@ -157,29 +160,29 @@ function Write-Log([string]$Msg, [string]$Color = 'Gray') {
 function Save-LogToUsb {
     # เก็บสำเนา log ไว้บน USB (ไม่มีรหัส) ; ถอด USB ไปแล้วก็ไม่เป็นไร ตัวจริงอยู่ใน logs\ ของเครื่อง
     if (-not $script:AgentName) { return }
-    try { Copy-Item -LiteralPath $script:LogPath -Destination (Join-Path $OnbDir "$($script:AgentName).onboard.log") -Force -ErrorAction Stop } catch { Write-Log "  copy log ลง USB ไม่ได้ (ดูที่ $($script:LogPath))" }
+    try { Copy-Item -LiteralPath $script:LogPath -Destination (Join-Path $OnbDir "$($script:AgentName).onboard.log") -Force -ErrorAction Stop } catch { Write-Log "  could not copy the log (see $($script:LogPath))" }
 }
 $script:Started = $false; $script:AgentName = ''; $script:Groups = ''; $script:Ip = ''
 function Stop-Onboard([string]$Msg) {
-    Write-Log "หยุด: $Msg" Red
+    Write-Log "STOPPED: $Msg" Red
     if ($script:Started) {
-        Write-Log 'แก้แล้วรัน Onboard-Client.cmd ซ้ำได้ ; ถ้าจะพักไว้ก่อน ที่เครื่อง admin กดปุ่ม 2 แล้ว paste CLI ปิด policy ชั่วคราว' Yellow
+        Write-Log 'Fix it, then run Onboard-Client.cmd again. To stop for today: press button 2 on the admin PC and paste its CLI.' Yellow
         Save-LogToUsb
     }
     exit 1
 }
 
-if (Test-SamePath $UsbDir $Dest) { Stop-Onboard "รันจาก $Dest ไม่ได้ - รัน Onboard-Client.cmd จาก USB" }
 $sf = Join-Path $OnbDir 'site.json'
-if (-not (Test-Path -LiteralPath $sf)) { Stop-Onboard "ไม่พบ $sf - USB ยังไม่ได้เตรียม: ที่เครื่อง admin เปิดโปรแกรมแล้วกด 'เตรียม USB' (ทำครั้งเดียว)" }
-try { $J = [IO.File]::ReadAllText($sf, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { Stop-Onboard "อ่าน $sf ไม่ได้: $($_.Exception.Message)" }
+if (-not (Test-Path -LiteralPath $sf)) { Stop-Onboard "Not found: $sf - copy the WHOLE prepared folder (including the onboard folder)" }
+try { $J = [IO.File]::ReadAllText($sf, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { Stop-Onboard "Cannot read $sf : $($_.Exception.Message)" }
 $errs = Test-SiteJson $J
 if ($errs.Count) { Stop-Onboard ($errs -join ' ; ') }
-if (-not $DryRun -and -not (Test-IsAdmin)) { Stop-Onboard 'ต้อง Run as administrator (คลิกขวา Onboard-Client.cmd)' }
+if (-not $DryRun -and -not (Test-IsAdmin)) { Stop-Onboard 'Right-click Onboard-Client.cmd and choose Run as administrator' }
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmm')
 if ($DryRun) { $script:LogPath = Join-Path $env:TEMP "onboard-dryrun-$stamp.log" }
 else { [void](New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'logs')); $script:LogPath = Join-Path $Dest "logs\onboard-$stamp.log" }
-Write-Log "ติดตั้งเครื่องใหม่$(if ($DryRun) { ' [dry-run ไม่แตะเครื่อง]' })" Cyan
+Write-Log "New client setup$(if ($DryRun) { ' [dry-run]' })" Cyan
+Write-Log "Do not click inside this window (it pauses). If the title says 'Select', press Esc." DarkGray
 
 $checks = @(); $agentId = ''; $authd = $null; $pw = $null; $hasSvc = $false
 function Invoke-Step([string]$Name, [scriptblock]$Do) {
@@ -198,96 +201,99 @@ Invoke-Step 'guard' {
     $svc = Get-Service WazuhSvc -ErrorAction SilentlyContinue
     $keys = Join-Path $AgentDir 'client.keys'
     $id = if (Test-Path -LiteralPath $keys) { Get-AgentIdFromKeys ([IO.File]::ReadAllText($keys)) } else { '' }
-    if ($svc -and $id -and -not $Force) { Stop-Onboard "เครื่องนี้ลงทะเบียนแล้ว (agent ID $id) - ถ้าตั้งใจลงใหม่ รันด้วย -Force" }
+    if ($svc -and $id -and -not $Force) { Stop-Onboard "This PC is already enrolled (agent ID $id) - nothing to do" }
     $script:hasSvc = [bool]$svc
 }
 Invoke-Step 'info' {
     $ask = { param($m) Read-Host $m }
     $ad = Get-ClientAdapters
-    if ($ad.Count -eq 0) { Stop-Onboard 'ไม่พบการ์ดแลนแบบ physical' }
-    Write-Log 'MAC / IP ของเครื่องนี้ (ใช้ MAC ของการ์ดที่จะต่อประจำ):' Yellow
+    if ($ad.Count -eq 0) { Stop-Onboard 'No physical network adapter found' }
+    Write-Log 'MAC / IP of this PC:' Yellow
     foreach ($a in $ad) {
-        Write-Log ('  {0}  {1,-15} {2}{3}{4}' -f $a.mac, $a.ip, $a.name, $(if ($a.status -eq 'Up') { '  <- ต่ออยู่ตอนนี้' }), $(if ($a.random) { '  ! MAC สุ่ม' })) $(if ($a.status -eq 'Up') { 'White' } else { 'DarkGray' })
+        Write-Log ('  {0}  {1,-15} {2}{3}{4}' -f $a.mac, $a.ip, $a.description, $(if ($a.status -eq 'Up') { '  <- IN USE, type this MAC on the admin PC' }), $(if ($a.random) { '  ! RANDOM MAC' })) $(if ($a.status -eq 'Up') { 'White' } else { 'DarkGray' })
     }
-    if (@($ad | Where-Object { $_.random -and $_.status -eq 'Up' }).Count) { Write-Log 'เตือน: MAC แบบสุ่มจองแล้วเปลี่ยนได้ -> Settings > Network > Wi-Fi > Random hardware addresses = Off แล้วรันใหม่' Yellow }
+    if (@($ad | Where-Object { $_.random -and $_.status -eq 'Up' }).Count) { Write-Log 'WARNING: random MAC. Turn off Settings > Network > Wi-Fi > Random hardware addresses, then run again.' Yellow }
     # ลงค้างรอบก่อน: ชื่อ + group ฝังใน ossec.conf แล้ว (ข้าม MSI) -> ใช้ค่าเดิม ไม่ถามซ้ำให้ขัดกัน
     $conf = Join-Path $AgentDir 'ossec.conf'
     $old = if ($script:hasSvc -and (Test-Path -LiteralPath $conf)) { Get-EnrollInfo ([IO.File]::ReadAllText($conf)) } else { $null }
     if ($old) {
         $script:AgentName = $old.name; $script:Groups = $old.groups
-        Write-Log "ใช้ชื่อ / group จากการติดตั้งที่ค้างไว้ (จะเปลี่ยน = ถอน Wazuh Agent ก่อน)" Yellow
+        Write-Log "Using the name / group from the unfinished install (to change: uninstall Wazuh Agent first)" Yellow
     } else {
         do {
             $script:AgentName = Read-AgentName $ask
             $script:Groups = Read-GroupChoice @($J.groups) $ask
-            $c = Read-Host "ชื่อ $($script:AgentName) / group $($script:Groups)  ถูกไหม (Enter = ใช่ , N = พิมพ์ใหม่)"
+            $c = Read-Host "Name $($script:AgentName) / group $($script:Groups)  OK? (Enter = yes, N = type again)"
         } while ("$c".Trim() -ieq 'n')
     }
-    $s = Read-Host -AsSecureString 'รหัสลงทะเบียน Wazuh (ตัวอักษรไม่แสดง)'
+    $s = Read-Host -AsSecureString 'Wazuh registration password (typing is not shown)'
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
     try { $script:pw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
-    if ([string]::IsNullOrWhiteSpace($script:pw)) { Stop-Onboard 'ไม่ได้ใส่รหัส' }
+    if ([string]::IsNullOrWhiteSpace($script:pw)) { Stop-Onboard 'No password entered' }
     Write-Log "agent $($script:AgentName)  group $($script:Groups)" White
-    Write-Log 'ที่เครื่อง admin ตอนนี้: พิมพ์ MAC ข้างบน + ชื่อ agent + แผนก + IP ที่จอง -> ปุ่ม 1 สร้าง CLI -> paste ชุด 1' Yellow
+    Write-Log 'NOW ON THE ADMIN PC: type this MAC + agent name + department + IP, press button 1, paste CLI set 1 into FortiGate.' Yellow
 }
 Invoke-Step 'copy' {
+    if (Test-SamePath $UsbDir $Dest) { $m = @(Get-MissingFiles $Dest); if ($m.Count) { Stop-Onboard "Missing files: $($m -join ', ') - prepare the USB again" }; Write-Log "  already in $Dest"; return }
     try { Copy-NeedFiles $UsbDir $Dest } catch { Stop-Onboard $_.Exception.Message }
-    Write-Log "  copy $($NeedFiles.Count) ไฟล์ -> $Dest"
+    Write-Log "  copied $($NeedFiles.Count) files -> $Dest"
 }
 Invoke-Step 'network' {
     $need = @(@($J.manager, 1514), @($J.manager, 1515), @('raw.githubusercontent.com', 443), @('download.sysinternals.com', 443))
     $want = ''; $pass = $false
     for ($try = 1; $try -le 30 -and -not $pass; $try++) {
-        $q = if ($want) { "Enter = ลอง $want อีกครั้ง , หรือพิมพ์ IP ใหม่ , Q = หยุด" } else { 'paste CLI ชุด 1 เสร็จแล้ว พิมพ์ IP ที่จองให้เครื่องนี้ (Q = หยุด)' }
+        $q = if ($want) { "Enter = try $want again, or type another IP, Q = quit" } else { 'After CLI set 1 is pasted, type the reserved IP of this PC (Q = quit)' }
         $a = "$(Read-Host $q)".Trim()
-        if ($a -ieq 'q') { Stop-Onboard 'หยุดก่อนติดตั้ง (ยังไม่ได้ลง Wazuh)' }
-        if ($a) { if (Test-Ipv4 $a) { $want = $a } else { Write-Log '  รูปแบบ IP ไม่ถูก' Yellow; continue } }
+        if ($a -ieq 'q') { Stop-Onboard 'Quit before install (nothing installed)' }
+        if ($a) { if (Test-Ipv4 $a) { $want = $a } else { Write-Log '  Not a valid IP' Yellow; continue } }
         if (-not $want) { continue }
         if ((Get-LanIps) -notcontains $want) {
-            Write-Log '  ขอ IP ใหม่จาก DHCP (release / renew)...'
+            Write-Log '  Asking DHCP for a new IP (release / renew)...'
             & ipconfig.exe /release | Out-Null
             & ipconfig.exe /renew | Out-Null
             for ($i = 0; $i -lt 10 -and (Get-LanIps) -notcontains $want; $i++) { Start-Sleep -Seconds 2 }
         }
         $ips = @(Get-LanIps)
-        if ($ips -notcontains $want) { Write-Log "  เครื่องได้ IP '$($ips -join ', ')' ไม่ใช่ $want -> ตรวจว่า paste ชุด 1 แล้ว และ MAC ที่จองตรงกับการ์ดที่ต่ออยู่" Yellow; continue }
+        if ($ips -notcontains $want) { Write-Log "  This PC got IP '$($ips -join ', ')' not $want -> check that set 1 is pasted and the MAC is the one IN USE" Yellow; continue }
         $bad = @()
-        foreach ($n in $need) { $ok = Test-TcpPort $n[0] $n[1]; Write-Log ('  {0}:{1} {2}' -f $n[0], $n[1], $(if ($ok) { 'ok' } else { 'ไม่ผ่าน' })); if (-not $ok) { $bad += "$($n[0]):$($n[1])" } }
-        if ($bad.Count) { Write-Log "  IP ถูกแล้ว แต่ต่อไม่ได้: $($bad -join ', ') -> ตรวจว่า paste ชุด 1 ครบถึงส่วน policy" Yellow; continue }
+        foreach ($n in $need) { $ok = Test-TcpPort $n[0] $n[1]; Write-Log ('  {0}:{1} {2}' -f $n[0], $n[1], $(if ($ok) { 'ok' } else { 'FAILED' })); if (-not $ok) { $bad += "$($n[0]):$($n[1])" } }
+        if ($bad.Count) { Write-Log "  IP is right but cannot reach: $($bad -join ', ') -> check that all of set 1 is pasted (policy part)" Yellow; continue }
         $pass = $true
     }
-    if (-not $pass) { Stop-Onboard 'เครือข่ายยังไม่พร้อม' }
+    if (-not $pass) { Stop-Onboard 'Network is not ready' }
     $script:Ip = $want
-    Write-Log "  IP $want ใช้ได้ - จากนี้โปรแกรมทำเองจนจบ" Green
+    Write-Log "  IP $want OK - the rest is automatic, please wait" Green
 }
 Invoke-Step 'msi' {
     $script:msi = Join-Path $UsbDir $J.msi_name
-    if (-not (Test-Path -LiteralPath $script:msi)) { Stop-Onboard "ไม่พบ $($J.msi_name) บน USB" }
+    if (-not (Test-Path -LiteralPath $script:msi)) { Stop-Onboard "Not found: $($J.msi_name)" }
     $h = (Get-FileHash -LiteralPath $script:msi -Algorithm SHA256).Hash.ToLower()
-    if ($h -ne $J.msi_sha256) { Stop-Onboard "SHA256 ของ MSI ไม่ตรงที่ admin บันทึก ($($h.Substring(0, 12))...)" }
+    if ($h -ne $J.msi_sha256) { Stop-Onboard "MSI SHA256 mismatch ($($h.Substring(0, 12))...)" }
     $sig = Get-AuthenticodeSignature -LiteralPath $script:msi
-    if ($sig.Status -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'Wazuh') { Stop-Onboard "ลายเซ็น MSI ไม่ผ่าน ($($sig.Status))" }
-    Write-Log "  MSI ok: $(Split-Path -Leaf $script:msi) ลายเซ็น Wazuh"
+    if ($sig.Status -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'Wazuh') { Stop-Onboard "MSI signature not valid ($($sig.Status))" }
+    Write-Log "  MSI ok: $(Split-Path -Leaf $script:msi) signed by Wazuh"
 }
 Invoke-Step 'msiexec' {
-    if ($script:hasSvc) { Write-Log '  มี WazuhSvc อยู่แล้ว ข้ามการติดตั้ง MSI'; return }
+    if ($script:hasSvc) { Write-Log '  WazuhSvc already there, skip MSI'; return }
     $p = Start-Process msiexec.exe -ArgumentList (Get-MsiArgs $script:msi $J.manager $script:AgentName $script:Groups (Join-Path $Dest "logs\onboard-msi-$stamp.log")) -Wait -PassThru
-    if ($p.ExitCode -notin 0, 3010) { Stop-Onboard "msiexec exit $($p.ExitCode) - ดู logs\onboard-msi-$stamp.log" }
+    if ($p.ExitCode -notin 0, 3010) { Stop-Onboard "msiexec exit $($p.ExitCode) - see logs\onboard-msi-$stamp.log" }
     Write-Log "  msiexec exit $($p.ExitCode)"
 }
 try {
     Invoke-Step 'authd' {
         $conf = Join-Path $AgentDir 'ossec.conf'
         $script:authd = Get-AuthdPassPath $(if (Test-Path -LiteralPath $conf) { [IO.File]::ReadAllText($conf) } else { '' }) $AgentDir
-        if (-not $script:authd) { Stop-Onboard 'authorization_pass_path ใน ossec.conf ผิดรูปแบบ' }
+        if (-not $script:authd) { Stop-Onboard 'bad authorization_pass_path in ossec.conf' }
         Write-SecretFile $script:authd $script:pw
         $script:pw = $null
-        Write-Log "  เขียนรหัสลง $(Split-Path -Leaf $script:authd) ชั่วคราว (SYSTEM + Administrators)"
+        Write-Log "  temporary $(Split-Path -Leaf $script:authd) written (SYSTEM + Administrators)"
     }
     Invoke-Step 'v1' {
         $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 0
+        # v1 เรียก Invoke-WebRequest แบบไม่ใส่ -UseBasicParsing: PowerShell รุ่นอัปเดตใหม่อาจหยุดถามยืนยัน
+        $global:PSDefaultParameterValues = @{ 'Invoke-WebRequest:UseBasicParsing' = $true }; $global:ProgressPreference = 'SilentlyContinue'
         & (Join-Path $Dest $V1Name) *>&1 | ForEach-Object { Write-Log "  v1: $_" }
-        if ($LASTEXITCODE -ne 0) { Write-Log "  v1 exit $LASTEXITCODE (ตรวจต่อที่ขั้น enroll / verify)" Yellow }
+        if ($LASTEXITCODE -ne 0) { Write-Log "  v1 exit $LASTEXITCODE (checked again in enroll / verify)" Yellow }
         if ((Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -ne 'Running') { Start-Service WazuhSvc -ErrorAction SilentlyContinue }
     }
     Invoke-Step 'enroll' {
@@ -296,9 +302,9 @@ try {
             Start-Sleep -Seconds 3
             if (Test-Path -LiteralPath $keys) { $script:agentId = Get-AgentIdFromKeys ([IO.File]::ReadAllText($keys)) }
         }
-        if ($script:agentId) { Write-Log "  ลงทะเบียนแล้ว agent ID $($script:agentId)" Green }
+        if ($script:agentId) { Write-Log "  enrolled, agent ID $($script:agentId)" Green }
         else {
-            Write-Log '  ไม่ได้ client.keys ใน 90 วินาที - บรรทัด error ล่าสุดของ ossec.log:' Red
+            Write-Log '  no client.keys after 90 seconds - last errors in ossec.log:' Red
             $ol = Join-Path $AgentDir 'ossec.log'
             if (Test-Path -LiteralPath $ol) { Get-Content -LiteralPath $ol -Tail 300 | Where-Object { $_ -match 'ERROR|enroll|authd|Invalid|Duplicate' } | Select-Object -Last 8 | ForEach-Object { Write-Log "    $_" } }
         }
@@ -307,32 +313,32 @@ try {
     Invoke-Step 'cleanup' {
         $script:pw = $null
         if ($script:authd -and (Test-Path -LiteralPath $script:authd)) { Remove-Item -LiteralPath $script:authd -Force }
-        Write-Log "  ลบไฟล์รหัสแล้ว: $(-not ($script:authd -and (Test-Path -LiteralPath $script:authd)))"
+        Write-Log "  temporary password file removed: $(-not ($script:authd -and (Test-Path -LiteralPath $script:authd)))"
     }
 }
 if ($agentId -or $DryRun) {
     Invoke-Step 'fleet-task' {
-        Write-Log '  รัน run-ssjmuk-task.bat (ใช้เวลาหลายนาที ; ล็อก ACL โฟลเดอร์ + CA FortiGate + ตั้งค่าฟลีต)'
+        Write-Log '  running run-ssjmuk-task.bat (takes several minutes)'
         & cmd.exe /c "`"$(Join-Path $Dest 'run-ssjmuk-task.bat')`""
         Write-Log "  run-ssjmuk-task.bat exit $LASTEXITCODE"
     }
     Invoke-Step 'schedule' {
-        if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Write-Log "  มี task '$TaskName' แล้ว"; return }
+        if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Write-Log "  task '$TaskName' already there"; return }
         & (Join-Path $Dest 'setup-task-scheduler.ps1') *>&1 | ForEach-Object { Write-Log "  task: $_" }
     }
 }
 Invoke-Step 'verify' {
-    Add-Check 'enroll' ([bool]$agentId) $(if ($agentId) { "ID $agentId" } else { 'ไม่มี client.keys' })
-    Add-Check 'authd.pass' (-not ($authd -and (Test-Path -LiteralPath $authd))) 'ต้องไม่เหลือไฟล์รหัส'
+    Add-Check 'enroll' ([bool]$agentId) $(if ($agentId) { "ID $agentId" } else { 'no client.keys' })
+    Add-Check 'authd.pass' (-not ($authd -and (Test-Path -LiteralPath $authd))) 'must be removed'
     Add-Check 'WazuhSvc' ((Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running')
     Add-Check 'Sysmon' (@(Get-Service Sysmon64, Sysmon -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' }).Count -gt 0)
     $cf = @((Join-Path $AgentDir 'ossec.conf'), (Join-Path $AgentDir 'shared\agent.conf')) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { [IO.File]::ReadAllText($_) }
-    Add-Check 'sysmon-log' (Test-SysmonChannel @($cf)) 'channel Sysmon ใน ossec.conf / shared agent.conf'
+    Add-Check 'sysmon-log' (Test-SysmonChannel @($cf)) 'Sysmon channel in ossec.conf / shared agent.conf'
     Add-Check 'task' ([bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue))
     $ok = Test-ResultOk $agentId $checks
     Write-Log '----------------------------------------'
-    Write-Log "ผล: $(if ($ok) { 'สำเร็จ' } else { 'ไม่สำเร็จ' })   agent $($script:AgentName)   ID $agentId   IP $($script:Ip)" $(if ($ok) { 'Green' } else { 'Red' })
-    Write-Log $(if ($ok) { 'ถอด USB ได้เลย -> ที่เครื่อง admin กดปุ่ม 2 ตรวจผลติดตั้ง' } else { 'ดูบรรทัด FAIL ข้างบน ; ที่เครื่อง admin กดปุ่ม 2 ตรวจผลติดตั้ง' }) Cyan
+    Write-Log "RESULT: $(if ($ok) { 'SUCCESS' } else { 'FAILED' })   agent $($script:AgentName)   ID $agentId   IP $($script:Ip)" $(if ($ok) { 'Green' } else { 'Red' })
+    Write-Log $(if ($ok) { 'Done here. On the admin PC press button 2.' } else { 'See the FAIL lines above. On the admin PC press button 2.' }) Cyan
     Save-LogToUsb
 }
-if ($DryRun) { Write-Log 'dry-run จบ (ไม่ได้แตะเครื่อง)' Cyan }
+if ($DryRun) { Write-Log 'dry-run finished (nothing changed)' Cyan }

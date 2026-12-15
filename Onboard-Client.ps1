@@ -292,7 +292,10 @@ try {
         $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 0
         # v1 เรียก Invoke-WebRequest แบบไม่ใส่ -UseBasicParsing: PowerShell รุ่นอัปเดตใหม่อาจหยุดถามยืนยัน
         $global:PSDefaultParameterValues = @{ 'Invoke-WebRequest:UseBasicParsing' = $true }; $global:ProgressPreference = 'SilentlyContinue'
-        & (Join-Path $Dest $V1Name) *>&1 | ForEach-Object { Write-Log "  v1: $_" }
+        # v1 บรรทัดแรกตั้ง execution policy: ใต้ process Bypass คำสั่งนี้โยน error และใน try นี้ = v1 หยุดทั้งตัว (เครื่องจริง 15 ธ.ค. 69) -> ตั้งค่าสุดท้ายเองข้างล่าง
+        function Set-ExecutionPolicy { }
+        try { & (Join-Path $Dest $V1Name) *>&1 | ForEach-Object { Write-Log "  v1: $_" } } catch { Write-Log "  v1 stopped: $($_.Exception.Message)" Red }
+        try { Microsoft.PowerShell.Security\Set-ExecutionPolicy Restricted -Scope CurrentUser -Force -ErrorAction Stop } catch { }
         if ($LASTEXITCODE -ne 0) { Write-Log "  v1 exit $LASTEXITCODE (checked again in enroll / verify)" Yellow }
         if ((Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -ne 'Running') { Start-Service WazuhSvc -ErrorAction SilentlyContinue }
     }
@@ -329,7 +332,9 @@ if ($agentId -or $DryRun) {
 }
 Invoke-Step 'verify' {
     Add-Check 'enroll' ([bool]$agentId) $(if ($agentId) { "ID $agentId" } else { 'no client.keys' })
-    Add-Check 'authd.pass' (-not ($authd -and (Test-Path -LiteralPath $authd))) 'must be removed'
+    Add-Check 'authd.pass' (-not ($authd -and (Test-Path -LiteralPath $authd))) 'temporary password file is gone'
+    # งานฟลีต restart service เอง -> รอให้กลับมาก่อนตัดสิน
+    for ($i = 0; $i -lt 20 -and $agentId -and (Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -ne 'Running'; $i++) { Start-Sleep -Seconds 3 }
     Add-Check 'WazuhSvc' ((Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running')
     Add-Check 'Sysmon' (@(Get-Service Sysmon64, Sysmon -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' }).Count -gt 0)
     $cf = @((Join-Path $AgentDir 'ossec.conf'), (Join-Path $AgentDir 'shared\agent.conf')) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { [IO.File]::ReadAllText($_) }

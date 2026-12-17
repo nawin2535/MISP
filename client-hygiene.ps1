@@ -32,7 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $LogPath) { $LogPath = Join-Path $PSScriptRoot 'logs\client-hygiene.log' }
-$HygieneVersion  = 'v1 2026-12-15'
+$HygieneVersion  = 'v1 2026-12-18'
 # KEV CVE-2026-125350 (0-optimize-claude/radar/advisories.json ของ CSOC) ; KEV ตัวถัดไป = แก้ 2 ค่านี้
 $ChromeMin       = [version]'157.0.8103.50'
 $EdgeMin         = [version]'157.0.0.0'
@@ -70,6 +70,9 @@ $Actions = @(
        Sha = '44C52A326BABBE869B33E1CA9F54C3C7153284BA053061BCA9F68F83FCA29551' }
     @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'
        Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
+    # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
+    @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'
+       Sha = '8027762B4384CBFF6A5A353FF409D3ADC4D5BA10EAAB1E3899F999051CFE4129' }
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
@@ -502,8 +505,8 @@ function Invoke-Proxyware {
 # ---------------------------------------------------------------- 4. actions (งานรายเครื่อง)
 function Invoke-Action($A) {
     $hit = $script:AgentId -in $A.Agents -or ($A.NameMatch -and $script:AgentName -match $A.NameMatch)
-    if (-not $hit -or (Get-State "Act-$($A.Id)")) { return }
-    $tries = [int](Get-State "ActTry-$($A.Id)")
+    if (-not $hit -or (-not $A.Daily -and (Get-State "Act-$($A.Id)"))) { return }
+    $tries = if ($A.Daily) { 0 } else { [int](Get-State "ActTry-$($A.Id)") }
     if ($tries -ge $ActMaxTries) { Add-HyWarn "act-$($A.Id)-gaveup"; return }
     if ($Check) { $script:Parts.Add("act[$($A.Id) would-run]"); return }
     $dir = Join-Path $StateDir 'actions'

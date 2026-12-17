@@ -550,9 +550,16 @@ function Format-Summary {
     $s
 }
 
+# $AgentId (param) กับ $script:AgentId = ตัวแปรเดียวกัน -> จำก่อนเขียนทับ (15-17 ธ.ค. 2569 ชื่อว่างทุกเครื่อง NameMatch ไม่เคยรัน)
+function Initialize-Identity {
+    $isTest = [bool]$AgentId
+    if (-not $isTest) { $script:AgentId = Get-AgentId }
+    $script:AgentName = if ($isTest) { '' } else { Get-AgentName }
+    if (-not $isTest -and -not $script:AgentName) { Add-HyWarn 'agent-name' }
+}
+
 function Invoke-Main {
-    $script:AgentId = if ($AgentId) { $AgentId } else { Get-AgentId }
-    $script:AgentName = if ($AgentId) { '' } else { Get-AgentName }
+    Initialize-Identity
     $script:Svc = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Write-HyLog "start $HygieneVersion id=$script:AgentId check=$Check live=$script:Live"

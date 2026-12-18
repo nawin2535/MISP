@@ -75,7 +75,7 @@ $Actions = @(
        Sha = '0BFE44D2B10C6F213B48729C3564F24E69AE3E2D51F1E9455ABCE51D42BA3B93' }
     # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'
-       Sha = '8027762B4384CBFF6A5A353FF409D3ADC4D5BA10EAAB1E3899F999051CFE4129' }
+       Sha = 'D514C31C80E5338EE9E414C1D73836C035678CB759B92E6F3C215EB31053B216' }
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

@@ -70,6 +70,9 @@ $Actions = @(
        Sha = '44C52A326BABBE869B33E1CA9F54C3C7153284BA053061BCA9F68F83FCA29551' }
     @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'
        Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
+    # เคส 2026-12-18-kmspico-fleet : อ่านอย่างเดียว (license / KMSpico / Defender exclusion / firewall)
+    @{ Id = 'kms1'; Agents = @('018', '019', '020', '036', '037', '051', '070', '081', '085', '137'); File = '20261218-kms-inventory.ps1'
+       Sha = '0BFE44D2B10C6F213B48729C3564F24E69AE3E2D51F1E9455ABCE51D42BA3B93' }
     # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'
        Sha = '8027762B4384CBFF6A5A353FF409D3ADC4D5BA10EAAB1E3899F999051CFE4129' }

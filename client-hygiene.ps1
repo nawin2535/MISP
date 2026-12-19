@@ -76,6 +76,9 @@ $Actions = @(
     # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'
        Sha = 'D514C31C80E5338EE9E414C1D73836C035678CB759B92E6F3C215EB31053B216' }
+    # default-deny pilot : บล็อกขาเข้าจาก IP ที่ไม่มี agent ในวงลูกข่าย (รายการจาก manager) ; ปิดฉุกเฉิน dd_switch.py off
+    @{ Id = 'dd1'; Agents = @('011', '030', '034', '046'); Daily = $true; File = '20261221-default-deny.ps1'
+       Sha = 'F7B7EF22B8D468E0E81505E35B7D49D7D8EEBE3D35B5CF944A07CBBF85DB8D29' }
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

@@ -22,10 +22,11 @@
 #            policy EnableFirewall=0 ที่โผล่หลังกัก , MpsSvc , rule ของเราหาย/ถูกปิด/เปลี่ยนเป็น Allow -> TAMPER (110114)
 #   verify = manager สั่งทุก 5 นาทีตอนเครื่องถูกกัก (ssjmuk-isolate.py --watch) : ซ่อมแบบเดียวกัน + ลง task guard คืนถ้าถูกลบ
 #   ทั้งสองไม่กักใหม่เอง (ไม่มีสถานะกัก = guard เงียบ , verify แจ้ง FAIL) ; ซ่อมไม่ได้ = FAIL -> กักที่ AP (A2/A3)
+#   ddoff  = ปิดฉุกเฉิน default-deny (dd_switch.py off บน manager) : ลบเฉพาะ rule 'SSJMUK Isolate Unknown' ไม่แตะการกัก
 #   log TAMPER / FAIL ไม่เกิน 1 บรรทัดต่อ 10 นาทีต่อชนิด พร้อม n= จำนวนที่เกิดในช่วงนั้น (กันการ์ด Discord ท่วมทุกนาที)
 #   ไม่ตรวจ address/port ของ rule (Windows แปลงรูปแบบ ; ยังไม่มีการทดสอบแบบ elevated) = ช่องที่รู้อยู่
 param(
-    [ValidateSet('', 'isolate', 'release', 'status', 'plan', 'guard', 'verify')][string]$Action = '',
+    [ValidateSet('', 'isolate', 'release', 'status', 'plan', 'guard', 'verify', 'ddoff')][string]$Action = '',
     [string]$ManagerIp = ''
 )
 
@@ -35,6 +36,7 @@ $RegPath  = 'HKLM:\SOFTWARE\SSJMUK\Isolate'
 $AgentDir = "${env:ProgramFiles(x86)}\ossec-agent"
 $LogFile  = Join-Path $AgentDir 'active-response\active-responses.log'
 $VncRule  = 'SSJMUK VNC helpdesk'
+$DdRule   = 'SSJMUK Isolate Unknown'
 # IPv6 ทั้งหมดต้องเขียนเป็นช่วง : New-NetFirewallRule ไม่รับ '::/0' (prefix ยาว 0 = invalid ; e2e 7 ธ.ค. 2569 rule V6 ล้ม)
 $V6All    = '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture
@@ -432,15 +434,25 @@ function Invoke-ShowPlan {
     0
 }
 
+function Invoke-DdOff {
+    # ไม่เข้า lock ของการกัก : ปุ่มฉุกเฉินต้องไม่รอ guard / verify ; ไม่มี rule อยู่แล้ว = OK removed=0
+    $m = @(Get-NetFirewallRule -DisplayName $DdRule -ErrorAction SilentlyContinue)
+    if ($m.Count) { $m | Remove-NetFirewallRule }
+    $left = @(Get-NetFirewallRule -DisplayName $DdRule -ErrorAction SilentlyContinue).Count
+    if ($left) { Write-IsoLog "FAIL ddoff: left=$left"; return 1 }
+    Write-IsoLog "OK ddoff: removed=$($m.Count)"
+    0
+}
+
 # $Action มี ValidateSet -> ค่าจาก AR เก็บตัวแปรแยก (ค่าแปลกต้อง SKIP ไม่ใช่ throw)
 $fromAr = -not $Action
 $act = if ($fromAr) { Get-ArAction } else { $Action }
 if (-not $act) {
     if ($fromAr -and [Console]::IsInputRedirected) { Write-IsoLog 'SKIP: no action in AR input' ; exit 0 }
-    Write-Host 'usage: ssjmuk-isolate.ps1 -Action isolate|release|status|plan|guard|verify'
+    Write-Host 'usage: ssjmuk-isolate.ps1 -Action isolate|release|status|plan|guard|verify|ddoff'
     exit 2
 }
-if ($act -notin 'isolate', 'release', 'status', 'plan', 'guard', 'verify') { Write-IsoLog 'SKIP: unknown action' ; exit 0 }
+if ($act -notin 'isolate', 'release', 'status', 'plan', 'guard', 'verify', 'ddoff') { Write-IsoLog 'SKIP: unknown action' ; exit 0 }
 
 # lock เดียว : guard ที่รันค้างกลาง release ต้องไม่สร้าง rule คืนหลังถูกลบ
 $mtx = $null
@@ -457,6 +469,7 @@ try {
         'plan'    { Invoke-ShowPlan }
         'guard'   { Invoke-Guard }
         'verify'  { Invoke-Verify }
+        'ddoff'   { Invoke-DdOff }
     }
 } catch {
     Write-IsoLog "FAIL $act error: $($_.Exception.Message)"

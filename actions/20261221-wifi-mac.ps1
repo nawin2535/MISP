@@ -5,7 +5,7 @@ repo นี้เป็น public: ไม่มีชื่อ SSID (เก็�
 - task เฝ้า (-Watch): ทำงานในเครื่องทุกครั้งที่ต่อ SSID นี้สำเร็จ (event 8001) + ตอน logon ไม่ต้องมี internet
 - ถอยเอง: ก่อนปิดเคยมี IP แต่ปิดแล้วไม่ได้ IP -> คืน profile เดิม แล้วพัก $HoldDays วัน
 - กันวน: แก้ไม่เกิน $MaxFix ครั้ง / $FixHours ชม.
-ผล 1 บรรทัด: mode= rnd=<ค่าใน profile> live=<กำลังใช้ MAC สุ่ม> mac=<MAC จริง> st=<ok|fixed|noip|held|capped|still|report> n24=<แก้ใน 24 ชม.> why=<ครั้งล่าสุด>
+ผล 1 บรรทัด: mode= rnd=<ค่าใน profile> live=<กำลังใช้ MAC สุ่ม> mac=<MAC จริง> st=<ok|fixed|wait|noip|held|capped|still|report> n24=<แก้ใน 24 ชม.> why=<ครั้งล่าสุด>
 event (Application, source SSJMUK-WifiMac): 4201 Warning ปิดให้แล้ว / 4202 Error ถอยกลับ / 4203 Warning แก้แล้วไม่หาย หรือเกินโควตา
 exit: 0 ปกติ ; 3 held / capped / still / รอบรายงานเจอเปิดอยู่ (ขึ้น WARN ที่การ์ด) ; 1 error
 #>
@@ -14,8 +14,8 @@ $ErrorActionPreference = 'Stop'
 $SsidHash      = 'EAFB69915F5B93E2540D832B6E871EDE1373B0466A4E47C97356CA3B94C4C290'
 $EnforceAll    = $false
 $EnforceAgents = @('011', '024', '027', '033', '052')
-$LaterAgents   = @('028', '049', '050', '060', '067', '111')   # รายงานอย่างเดียวแม้ EnforceAll จนกว่าจะเอาออก
-$MaxFix = 3; $FixHours = 6; $HoldDays = 7; $WaitIpSec = 45
+$LaterAgents   = @('028', '049', '050', '060', '067', '111')   # reserve ด้วย MAC สุ่ม: ตัวเฝ้าสลับเป็น MAC จริงเฉพาะตอน MAC สุ่มไม่ได้ IP แล้ว (= FortiGate เปลี่ยนแล้ว)
+$MaxFix = 3; $FixHours = 6; $HoldDays = 7; $WaitIpSec = 45; $WaitNewSec = 75   # FortiGate รับ reservation ใหม่ช้า 45 วิไม่พอ (เจอจริง)
 $TaskName = 'SSJMUK Wi-Fi MAC'; $TaskVersion = 'v1 2026-12-21'; $Source = 'SSJMUK-WifiMac'
 $WlanLog  = 'Microsoft-Windows-WLAN-AutoConfig/Operational'
 $Ns3      = 'http://www.microsoft.com/networking/WLAN/profile/v3'
@@ -100,18 +100,18 @@ function Save-St($S) { Set-Content -LiteralPath (Join-Path $BackupDir 'wifi-mac.
 function Get-Recent($S, [int]$Hours) { @(@($S.fixes) | Where-Object { $_ -and [datetime]::ParseExact($_, 's', $Inv) -gt (Get-Date).AddHours(-$Hours) }) }
 
 # release ก่อนตัด: ไม่งั้น Windows ใช้ IP เดิมจาก lease ค้างต่อจนหมดอายุ = ตัดสินว่า "ได้ IP" ผิด
-function Reset-Wifi($A, $P) {
+function Reset-Wifi($A, $P, [int]$Sec = $WaitIpSec) {
     Invoke-Ipconfig @('/release', $A.Name)
     [void](Invoke-Netsh @('wlan', 'disconnect', "interface=$($A.Name)"))
     Start-Sleep -Seconds 3
     [void](Invoke-Netsh @('wlan', 'connect', "name=$($P.Name)", "ssid=$($P.Ssid)", "interface=$($A.Name)"))
-    for ($i = 0; $i -lt $WaitIpSec; $i += 3) { Start-Sleep -Seconds 3; if (Test-HasIp $A.Name) { return $true } }
+    for ($i = 0; $i -lt $Sec; $i += 3) { Start-Sleep -Seconds 3; if (Test-HasIp $A.Name) { return $true } }
     $false
 }
 # Realtek สุ่มเฉพาะ byte ท้าย ไม่ตั้ง local bit
 function Get-Live($A) { $A.Up -and $A.Perm -and $A.Cur -ne $A.Perm -and ($A.Cur -match '^.[26AE]' -or $A.Cur.Substring(0, 10) -eq $A.Perm.Substring(0, 10)) }
 
-function Invoke-Adapter($A, [bool]$Enforce) {
+function Invoke-Adapter($A, [bool]$Enforce, [bool]$OnlyNoIp) {
     $P = Get-OrgProfile $A.Name
     if (-not $P) { return @{ St = 'noprofile'; Flag = '-'; Live = 0; Mac = $A.Perm } }
     $conn = $A.Up -and (Get-ConnectedSsid $A.Guid) -eq $P.Ssid
@@ -121,7 +121,7 @@ function Invoke-Adapter($A, [bool]$Enforce) {
     $S = Get-St; $seed = "$(Get-XVal $P.Xml 'randomizationSeed')"
     if ($flag -eq '0' -or ($flag -eq 'unset' -and -not $live)) {
         if ($live) { $r.St = if ($Enforce) { 'still' } else { 'report' } }
-        elseif ($Enforce -and $S.seed -ne $seed) { $S.seed = $seed; Save-St $S }
+        elseif ($Enforce -and ($S.seed -ne $seed -or ($S.hold -and $conn -and (Test-HasIp $A.Name)))) { $S.seed = $seed; if ($conn -and (Test-HasIp $A.Name)) { $S.hold = '' }; Save-St $S }
         return $r
     }
     if (-not $Enforce) { $r.St = 'report'; return $r }
@@ -134,6 +134,7 @@ function Invoke-Adapter($A, [bool]$Enforce) {
     # event 8001 มาก่อนได้ IP จาก DHCP: รอก่อนตัดสินว่าเดิมใช้ไม่ได้ ไม่งั้นเครื่องที่ใช้ได้อยู่จะไม่ถูกถอยกลับ
     $had = $false
     if ($conn) { for ($i = 0; $i -lt $WaitIpSec -and -not ($had = Test-HasIp $A.Name); $i += 3) { Start-Sleep -Seconds 3 } }
+    if ($OnlyNoIp -and ($had -or -not $conn)) { $r.St = 'wait'; return $r }
     Set-XmlOff $P.Xml
     if (-not (Import-Profile $P.Xml.OuterXml $A.Name)) { throw 'netsh add profile failed' }
     $chk = Get-OrgProfile $A.Name
@@ -142,13 +143,14 @@ function Invoke-Adapter($A, [bool]$Enforce) {
     $S.fixes = @(Get-Recent $S 48) + (Get-Date).ToString('s', $Inv); Save-St $S
     $r.Flag = '0'; $r.St = 'fixed'
     if ($conn) {
-        $ip = Reset-Wifi $A $P
-        if ($had -and -not $ip) {
+        $ip = Reset-Wifi $A $P $WaitNewSec
+        # OnlyNoIp: ไม่ได้ IP ทั้งสอง MAC = DHCP ล่ม ไม่ใช่เรื่อง reservation -> คืนค่า แต่ไม่พัก (โควตา $MaxFix คุมอยู่)
+        if (($had -or $OnlyNoIp) -and -not $ip) {
             if (-not (Import-Profile $orig $A.Name)) { throw 'restore profile failed' }
             [void](Reset-Wifi $A $P)
-            $S.hold = (Get-Date).ToString('s', $Inv); Save-St $S
-            Write-Ev 4202 Error "no IP with hardware MAC $($A.Perm) - restored previous profile, retry after $HoldDays days (why=$why)"
-            $r.St = 'held'; $r.Flag = $flag; return $r
+            if ($had) { $S.hold = (Get-Date).ToString('s', $Inv); Save-St $S }
+            Write-Ev 4202 Error "no IP with hardware MAC $($A.Perm) - restored previous profile, retry $(if ($had) { "after $HoldDays days" } else { 'on next connect' }) (why=$why)"
+            $r.St = if ($had) { 'held' } else { 'noip' }; $r.Flag = $flag; return $r
         }
         if (-not $ip) { $r.St = 'noip' }
         $r.Live = 0
@@ -183,18 +185,19 @@ function Sync-Task([bool]$Want, [string]$Ssid) {
 
 function Invoke-WifiMac {
     $id = Get-AgentId
+    $later = $id -in $LaterAgents
     $enforce = $Watch -or $id -in $EnforceAgents -or ($EnforceAll -and $id -notin $LaterAgents)
     $ads = @(Get-WifiAdapters)
     if (-not $ads.Count) { return @{ Text = 'w=0'; Code = 0 } }
     $code = 0; $ssid = ''
     $txt = @(foreach ($a in $ads) {
-        $r = Invoke-Adapter $a $enforce
+        $r = Invoke-Adapter $a $enforce $later
         if ($r.Ssid) { $ssid = $r.Ssid }
         if ($r.St -in 'held', 'capped', 'still' -or ($r.St -eq 'report' -and $r.Flag -eq '1')) { $code = 3 }
         "rnd=$($r.Flag) live=$($r.Live) mac=$($r.Mac) st=$($r.St)"
     }) -join ' | '
     if ($Watch) { return @{ Text = $txt; Code = $code } }
-    $task = Sync-Task ($enforce -and [bool]$ssid) $ssid
+    $task = Sync-Task (($enforce -or $later) -and [bool]$ssid) $ssid
     if ($task -eq 'disabled') { $code = 3 }
     $log = Get-WinEvent -ListLog $WlanLog -ErrorAction SilentlyContinue
     $S = Get-St; $n = (Get-Recent $S 24).Count

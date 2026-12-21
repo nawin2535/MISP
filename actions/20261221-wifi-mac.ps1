@@ -37,7 +37,8 @@ function Get-WifiAdapters {
 }
 # มี gateway + IP ที่ไม่ใช่ 169.254 = ได้ IP จริง
 function Test-HasIp([string]$IfName) {
-    $c = Get-NetIPConfiguration -InterfaceAlias $IfName -ErrorAction SilentlyContinue
+    # การ์ดกำลังต่อใหม่ = cmdlet นี้ throw แม้สั่ง SilentlyContinue (เจอจริงที่เครื่องแรก) -> ถือว่ายังไม่มี IP ไม่งั้นข้ามขั้นถอยกลับ
+    try { $c = Get-NetIPConfiguration -InterfaceAlias $IfName -ErrorAction SilentlyContinue } catch { return $false }
     [bool]($c -and $c.IPv4DefaultGateway -and @($c.IPv4Address | Where-Object { $_.IPAddress -notlike '169.254.*' }).Count)
 }
 function Get-ConnectedSsid([string]$Guid) {

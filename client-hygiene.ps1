@@ -82,7 +82,7 @@ $Actions = @(
     # ปิดโฆษณา Windows รายผู้ใช้ (pilot 086/087 ผ่าน 21 ธ.ค.) ; Daily = เก็บผู้ใช้ที่ login ภายหลัง แต่ตั้งให้คนละครั้งเดียว
     @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'
        Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }
-    @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '30B33B07BE263435D94D2DDDB41BCFBA42C34EC1E72C12D85397ACAED27A2E0E' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
+    @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '53149732F9BA190341D7DE1784A7F8906B67059F0E9E813DF974B2468B8B5B30' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

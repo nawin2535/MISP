@@ -13,8 +13,8 @@ param([string]$ResultPath, [string]$BackupDir, [switch]$Watch)
 $ErrorActionPreference = 'Stop'
 $SsidHash      = 'EAFB69915F5B93E2540D832B6E871EDE1373B0466A4E47C97356CA3B94C4C290'
 $EnforceAll    = $false
-$EnforceAgents = @('011')
-$LaterAgents   = @('024', '027', '028', '049', '050', '067', '111')   # รายงานอย่างเดียวแม้ EnforceAll จนกว่าจะเอาออก
+$EnforceAgents = @('011', '024', '027', '033', '052')
+$LaterAgents   = @('028', '049', '050', '060', '067', '111')   # รายงานอย่างเดียวแม้ EnforceAll จนกว่าจะเอาออก
 $MaxFix = 3; $FixHours = 6; $HoldDays = 7; $WaitIpSec = 45
 $TaskName = 'SSJMUK Wi-Fi MAC'; $TaskVersion = 'v1 2026-12-21'; $Source = 'SSJMUK-WifiMac'
 $WlanLog  = 'Microsoft-Windows-WLAN-AutoConfig/Operational'
@@ -107,7 +107,8 @@ function Reset-Wifi($A, $P) {
     for ($i = 0; $i -lt $WaitIpSec; $i += 3) { Start-Sleep -Seconds 3; if (Test-HasIp $A.Name) { return $true } }
     $false
 }
-function Get-Live($A) { $A.Up -and $A.Perm -and $A.Cur -ne $A.Perm -and $A.Cur -match '^.[26AE]' }
+# Realtek สุ่มเฉพาะ byte ท้าย ไม่ตั้ง local bit
+function Get-Live($A) { $A.Up -and $A.Perm -and $A.Cur -ne $A.Perm -and ($A.Cur -match '^.[26AE]' -or $A.Cur.Substring(0, 10) -eq $A.Perm.Substring(0, 10)) }
 
 function Invoke-Adapter($A, [bool]$Enforce) {
     $P = Get-OrgProfile $A.Name

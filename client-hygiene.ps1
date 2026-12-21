@@ -79,8 +79,8 @@ $Actions = @(
     # default-deny pilot : บล็อกขาเข้าจาก IP ที่ไม่มี agent ในวงลูกข่าย (รายการจาก manager) ; ปิดฉุกเฉิน dd_switch.py off
     @{ Id = 'dd1'; Agents = @('011', '030', '034', '046'); Daily = $true; File = '20261221-default-deny.ps1'
        Sha = 'F7B7EF22B8D468E0E81505E35B7D49D7D8EEBE3D35B5CF944A07CBBF85DB8D29' }
-    # ปิดโฆษณา Windows รายผู้ใช้ (pilot) ; Daily = เก็บผู้ใช้ที่ login ภายหลัง แต่ตั้งให้คนละครั้งเดียว
-    @{ Id = 'ads1'; Agents = @('030', '086', '087'); Daily = $true; File = '20261221-ads-off.ps1'
+    # ปิดโฆษณา Windows รายผู้ใช้ (pilot 086/087 ผ่าน 21 ธ.ค.) ; Daily = เก็บผู้ใช้ที่ login ภายหลัง แต่ตั้งให้คนละครั้งเดียว
+    @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'
        Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }
     @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '05F164B8B236C459AD5775A11C05071D4693EC85E9DFBE474935600981E6CAC8' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
 )

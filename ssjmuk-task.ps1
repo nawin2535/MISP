@@ -131,15 +131,27 @@ function Write-Log {
 #region Discord
 # CARDLIMIT-BEGIN
 # Discord ปฏิเสธทั้งการ์ด (HTTP 400) ถ้า field value เกิน 1024 ตัว -> การ์ดของเครื่องที่มีปัญหา (บรรทัดยาว) หายเงียบ
-# ตัดท้ายรายบรรทัดก่อน 120 ตัว แล้วค่อยส่วนแบ่งเท่ากัน : icon + ชื่อ Step ยังครบทุกบรรทัด (FolderACL อยู่บรรทัดสุดท้าย)
+# หาเพดานต่อบรรทัดที่สูงที่สุดที่ทั้งการ์ดยังพอ : บรรทัดสั้นอยู่ครบ ที่ว่างที่เหลือเป็นของบรรทัดยาว (FolderACL อยู่บรรทัดสุดท้าย)
+# (เดิมตัดเหลือ 120 ตายตัว ผล action ของ Step11 หายทั้งที่การ์ดยังว่างหลายร้อยตัว ; 21 ธ.ค. 2569)
 function Limit-CardFieldText([string[]]$Lines, [int]$Max = 1000) {
-    $n = [Math]::Max(1, $Lines.Count)
     $text = $Lines -join "`n"
     if ($text.Length -le $Max) { return $text }
-    foreach ($lm in @(120, [Math]::Max(40, [Math]::Floor(($Max - $n + 1) / $n)))) {
-        $text = ($Lines | ForEach-Object { if ($_.Length -gt $lm) { $_.Substring(0, $lm - 3) + '...' } else { $_ } }) -join "`n"
-        if ($text.Length -le $Max) { return $text }
+    $lm = $Max
+    while ($lm -gt 40) {
+        $sum = $Lines.Count - 1
+        foreach ($l in $Lines) { $sum += [Math]::Min($l.Length, $lm) }
+        if ($sum -le $Max) { break }
+        $lm--
     }
+    $text = ($Lines | ForEach-Object {
+        if ($_.Length -le $lm) { return $_ }
+        # WARN อยู่ท้ายบรรทัด = เหตุของไอคอนเตือน ต้องรอดการตัด ; ที่ว่างน้อยกว่า 120 = เก็บต้นบรรทัด (id / svclock) ก่อน
+        $tail = ''
+        $w = $_.IndexOf(' WARN ')
+        if ($lm -ge 120 -and $w -gt 0 -and ($_.Length - $w) -le $lm / 3) { $tail = $_.Substring($w) }
+        $_.Substring(0, $lm - 3 - $tail.Length) + '...' + $tail
+    }) -join "`n"
+    if ($text.Length -le $Max) { return $text }
     return $text.Substring(0, $Max - 3) + '...'
 }
 # CARDLIMIT-END
@@ -1716,7 +1728,7 @@ function Invoke-LauncherSwap([string]$Dir) {
 }
 
 # บรรทัดการ์ด: คำแรก = ผล (ok / repaired / FAIL / skip) ให้ discord-archive query.py --count นับ ; sha + ซ่อม ไว้ต้นบรรทัด
-# (CARDLIMIT ตัดบรรทัดที่ 120 ตัวเมื่อการ์ดยาว)
+# (CARDLIMIT ตัดท้ายบรรทัดเมื่อการ์ดยาว)
 function Invoke-FolderAclCheck {
     $sha = Get-LauncherSha (Join-Path $ScriptPath 'run-ssjmuk-task.bat')
     $r = Get-FolderAclStatus -Path $ScriptPath

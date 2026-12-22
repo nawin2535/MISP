@@ -20,6 +20,11 @@ $fwName = 'Allow Printer Monitor Agent Outbound (80,443)'
 $stateKey = 'HKLM:\SOFTWARE\SSJMUK\PrintMon'
 $titleKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers'
 $okSid = @('S-1-5-18', 'S-1-5-32-544')
+# central_agent.ps1 ที่ยอมให้ SYSTEM รัน : pin เหมือนไฟล์อื่นของฟลีต (manager ถูกเจาะ ต้องไม่เท่ากับได้ SYSTEM ทุกเครื่องกลาง)
+# รุ่นใหม่ของน้อง = เพิ่ม hash 1 บรรทัด (เก็บรุ่นเก่าไว้จนทุกเครื่องเปลี่ยน) ; ไม่ตรง = ไม่ copy ตัวเดิมรันต่อ ผล unpinned
+$Pins = @(
+    '7A5833477891DA285B08FDBCE2753AC90562B522955EBFAA9C13AD5B4A938C74'   # 21 ธ.ค. 69 (ไฟล์ที่น้องส่ง 22 ธ.ค.)
+)
 
 function Write-Result([string]$Text, [int]$Code) {
     Set-Content -LiteralPath $ResultPath -Encoding ascii -Value $Text
@@ -65,6 +70,8 @@ try {
     $uri = [Uri]"$($cfg.server_url)"
     if ($uri.Scheme -notin 'http', 'https' -or -not "$($cfg.agent_token)" -or "$($cfg.agent_token)" -eq 'REPLACE_WITH_TOKEN') { throw 'bad' }
 } catch { Write-Result 'badconf' 2 }
+$srcSha = Get-Sha $srcPs1
+if ($Pins -notcontains $srcSha) { Write-Result "unpinned ver=$($srcSha.Substring(0, 8))" 2 }
 
 try {
     $chg = New-Object System.Collections.Generic.List[string]

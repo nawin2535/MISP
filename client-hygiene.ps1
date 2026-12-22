@@ -70,9 +70,8 @@ $Actions = @(
        Sha = '44C52A326BABBE869B33E1CA9F54C3C7153284BA053061BCA9F68F83FCA29551' }
     @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'
        Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
-    # เคส 2026-12-18-kmspico-fleet : อ่านอย่างเดียว (license / KMSpico / Defender exclusion / firewall)
     @{ Id = 'kms1'; Agents = @('018', '019', '020', '036', '037', '051', '070', '081', '085', '137'); File = '20261218-kms-inventory.ps1'
-       Sha = '0BFE44D2B10C6F213B48729C3564F24E69AE3E2D51F1E9455ABCE51D42BA3B93' }
+       Sha = '0BFE44D2B10C6F213B48729C3564F24E69AE3E2D51F1E9455ABCE51D42BA3B93' }   # เคส 2026-12-18-kmspico-fleet : อ่านอย่างเดียว
     # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'
        Sha = 'D514C31C80E5338EE9E414C1D73836C035678CB759B92E6F3C215EB31053B216' }
@@ -83,6 +82,7 @@ $Actions = @(
     @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'
        Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }
     @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '01BF93963C280D1189B7378EB5082A20073C006CA2F32B61DC93F9A75675F8BA' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
+    @{ Id = 'pm1'; Agents = @('135'); Daily = $true; File = '20261222-printmon.ps1'; Sha = 'CACF4C29A9BB047E1EEF5CBC7D3AD36B279962E615EF1D03F3D8064BBF3D6A2A' }   # PrinterMonitor เครื่องกลาง PC (ไม่รวม 035 laptop) ; token + โค้ดจาก Wazuh group PrintCenter ; ramp 135 ก่อน
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

@@ -10,7 +10,7 @@ exit: 0 ปกติ ; 3 ไม่มีตัวป้องกันทำง�
 #>
 param([string]$ResultPath, [string]$BackupDir, [string]$RegRoot = 'HKLM:\SOFTWARE', [switch]$Revert, [switch]$LibOnly)
 $ErrorActionPreference = 'Stop'
-$EnforceAgents = @()
+$EnforceAgents = @('141', '147')
 $SigMaxDays = 3
 $PolicyKey  = "$RegRoot\Policies\Microsoft\Windows Defender"
 $LocalKey   = "$RegRoot\Microsoft\Windows Defender"

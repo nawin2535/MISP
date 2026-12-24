@@ -6,12 +6,18 @@
 - ไม่ลบ exclusion และไม่เพิ่ม exclusion (รายงานจำนวน ; ! = มีรายการน่าสงสัย)
 ผล 1 บรรทัด: m=<report|fix> on=<1|0> rt=<1|0> st=<start type> pol=<ค่าที่ปิดอยู่|none> sig=<อายุ signature วัน|na>
   oth=<ยี่ห้ออื่น:on/off|none|na> x=<จำนวน exclusion>[!] lic=<วันที่เหลือของ license แบบ KMS|perm|na> [did=...]
-exit: 0 ปกติ ; 3 ไม่มีตัวป้องกันทำงาน (ขึ้น WARN ที่การ์ด) ; 1 error
+exit: 0 ปกติ ; 3 ไม่มีตัวป้องกันทำงาน ; 4 ทำงานแต่ฐานข้อมูลไวรัสเก่าเกิน $SigFullDays วัน (3 4 ขึ้น WARN ที่การ์ด) ; 1 error
+did=full<rc> ลงฐานข้อมูลเต็มจาก Microsoft (~220 MB ตรวจลายเซ็นก่อนรัน) ; dl<rc>-<MB>m โหลดยังไม่จบ รอบหน้าโหลดต่อ ; ready โหลดจบแต่เวลาไม่พอ รอบหน้าลง
 #>
 param([string]$ResultPath, [string]$BackupDir, [string]$RegRoot = 'HKLM:\SOFTWARE', [switch]$Revert, [switch]$LibOnly)
 $ErrorActionPreference = 'Stop'
-$EnforceAgents = @('141', '147')
+$EnforceAgents = @('037', '135', '141', '143', '145', '146', '147', '156')
 $SigMaxDays = 3
+# เก่ากว่านี้ -SignatureUpdate คืน 2 ทุกเครื่องที่ลอง (24 ธ.ค. 69: 141 147) -> ลงชุดเต็มแทน
+$SigFullDays = 30
+# client-hygiene ตัดงานที่ 300 วินาที
+$BudgetSec = 270
+$Clock = [Diagnostics.Stopwatch]::StartNew()
 $PolicyKey  = "$RegRoot\Policies\Microsoft\Windows Defender"
 $LocalKey   = "$RegRoot\Microsoft\Windows Defender"
 # ค่า 1 = ปิดการป้องกัน ; ชื่อย่อ = ที่ขึ้นการ์ด
@@ -46,13 +52,40 @@ function Get-MpCmd {
     $p = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
     if ($p.Count) { $p[-1].FullName } else { "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
 }
-function Invoke-MpCmd([string[]]$A, [int]$Sec) {
-    $e = Get-MpCmd
+function Get-Left { [int]($BudgetSec - $Clock.Elapsed.TotalSeconds) }
+function Invoke-MpCmd([string[]]$A, [int]$Sec) { Invoke-Exe (Get-MpCmd) $A $Sec }
+function Invoke-Exe([string]$e, [string[]]$A, [int]$Sec) {
     if (-not (Test-Path -LiteralPath $e)) { return -2 }
     $p = Start-Process -FilePath $e -ArgumentList $A -WindowStyle Hidden -PassThru
     $null = $p.Handle
     if (-not $p.WaitForExit($Sec * 1000)) { try { $p.Kill() } catch { }; return -1 }
     [int]$p.ExitCode
+}
+# ไฟล์โหลดไม่ครบ = ลายเซ็นไม่ผ่าน ; ตรวจชื่อเดิมด้วย กันไฟล์อื่นที่ Microsoft เซ็น
+function Test-SigPackage([string]$F) {
+    if (-not (Test-Path -LiteralPath $F)) { return $false }
+    $g = Get-AuthenticodeSignature -LiteralPath $F
+    "$($g.Status)" -eq 'Valid' -and $g.SignerCertificate.Subject -match '(^|, )O=Microsoft Corporation(,|$)' -and (Get-Item -LiteralPath $F).VersionInfo.OriginalFilename -eq 'mpam-fe.exe'
+}
+function Update-FullSig {
+    $f = Join-Path $BackupDir 'mpam-fe.exe'
+    if (-not (Test-SigPackage $f)) {
+        $sec = [Math]::Min(170, (Get-Left) - 70)
+        if ($sec -lt 20) { return 'dl-notime' }
+        $u = 'https://go.microsoft.com/fwlink/?LinkID=121721&arch=' + $(if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' })
+        $rc = Invoke-Exe "$env:SystemRoot\System32\curl.exe" @('-sSfL', '-C', '-', '--max-time', "$sec", '-o', "`"$f`"", "`"$u`"") ($sec + 10)
+        # 28 = หมดเวลา, 18 / 56 = สายหลุด, -1 = เราตัดเอง -> เก็บไว้โหลดต่อ ; อย่างอื่นเริ่มใหม่
+        if ($rc -ne 0) {
+            $mb = if (Test-Path -LiteralPath $f) { [int]((Get-Item -LiteralPath $f).Length / 1MB) } else { 0 }
+            if ($rc -notin 28, 18, 56, -1) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+            return "dl$rc-${mb}m"
+        }
+        if (-not (Test-SigPackage $f)) { Remove-Item -LiteralPath $f -Force; return 'badsign' }
+    }
+    if ((Get-Left) -lt 60) { return 'ready' }
+    $rc = Invoke-Exe $f @('-q') ((Get-Left) - 15)
+    if ($rc -ne -1) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    "full$rc"
 }
 function Start-Defender { try { Start-Service WinDefend -ErrorAction Stop; $true } catch { $false } }
 function Enable-Realtime { try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop } catch { } }
@@ -134,12 +167,16 @@ function Invoke-Main {
             if (-not $s.Rt) { Enable-Realtime }
             $n = Get-Mp
             # Windows Update ถูกปิดได้ -> ดึง signature จาก Microsoft ตรง (MMPC) ไม่ผ่าน wuauserv
-            if ($n -and ([long]$n.AntivirusSignatureAge -gt $SigMaxDays)) { $did.Add("sig$(Invoke-MpCmd @('-SignatureUpdate', '-MMPC') 180)") }
+            if ($n -and ([long]$n.AntivirusSignatureAge -gt $SigFullDays)) { $did.Add("$(Update-FullSig)") }
+            elseif ($n -and ([long]$n.AntivirusSignatureAge -gt $SigMaxDays)) { $did.Add("sig$(Invoke-MpCmd @('-SignatureUpdate', '-MMPC') 180)") }
+            # engine เก่ามากเปิดแบบทันทีไม่ขึ้นจนกว่าจะได้ชุดใหม่ -> สั่งซ้ำหลังลง
+            $n = Get-Mp
+            if ($n -and -not $n.RealTimeProtectionEnabled) { Enable-Realtime }
             $s = Get-State
         }
     }
     $ok = ($s.On -and $s.Rt) -or $s.Oth.On
-    @{ Txt = (Format-State $s $m ($did -join '+')); Rc = $(if ($ok) { 0 } else { 3 }) }
+    @{ Txt = (Format-State $s $m ($did -join '+')); Rc = $(if (-not $ok) { 3 } elseif (-not $s.Oth.On -and ($s.Sig -eq 'na' -or [int]$s.Sig -gt $SigFullDays)) { 4 } else { 0 }) }
 }
 
 if ($LibOnly) { return }

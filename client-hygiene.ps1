@@ -58,7 +58,7 @@ $PxPins = [ordered]@{
 # งานใหม่ = ไฟล์ใน actions/ + 1 แถว (Id ห้ามซ้ำของเดิม ; แก้สคริปต์แล้วต้องรันใหม่ = เปลี่ยน Id)
 $ActMaxTries = 5
 $Actions = @(
-    @{ Id = 'scanfw1'; Agents = @('085'); File = '20261208-scanner-fw.ps1'; Sha = '9C5F2179F4940E54FB99DA8DCE5C501E691E01C8A50A8F37FA3F7C0E7681BB33' }
+    @{ Id = 'apc1'; Agents = @('041', '079', '086'); Daily = $true; File = '20261228-appctl.ps1'; Sha = '41EDB1900DB0477003B00C48CA6DFDF0CC6AAB9DAC92F3255E0557731A373BAF' }   # App Control audit ; แถวแรกเสมอ (การ์ดตัดท้าย) ; ถอน = ใส่ ID ใน $UndoAgents ของสคริปต์
     @{ Id = 'inst1'; Agents = @('053', '123'); File = '20261208-installer-clean.ps1'; Sha = '3A3B51658655CD107237AC776A319BFEBCBC627CCF159094D40D01C801D1788B' }
     @{ Id = 'vnclog1'; Agents = @('111'); File = '20261208-vnc-log.ps1'; Sha = 'DBAC97902B4BCD1B063CADEEA4EEAF5614EF49A35C373B8F78C0F8DE9FCE93A8' }
     @{ Id = 'vmtools1'; Agents = @('127'); File = '20261210-vmtools-remove.ps1'; Sha = 'D937181DFB7E9D3FE750EFF7939E821569BB3576674A0890BFAC86251ED33851' }

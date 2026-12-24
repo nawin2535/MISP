@@ -82,7 +82,7 @@ $Actions = @(
     @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'
        Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }
     @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '01BF93963C280D1189B7378EB5082A20073C006CA2F32B61DC93F9A75675F8BA' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
-    @{ Id = 'pm1'; Agents = @('018', '026', '037', '081', '120', '135', '137', '156'); Daily = $true; File = '20261222-printmon.ps1'; Sha = 'A1A774FFFDA6BCC691AA78A9008445842F9F0DA8131086BA39638340EE4554AC' }   # PrinterMonitor เครื่องกลาง PC (ไม่รวม 035 laptop) ; token + โค้ดจาก Wazuh group PrintCenter ; ขยายครบ 8 เครื่อง 24 ธ.ค.
+    @{ Id = 'pm1'; Agents = @('018', '026', '031', '037', '081', '120', '135', '137', '156'); Daily = $true; File = '20261222-printmon.ps1'; Sha = 'A1A774FFFDA6BCC691AA78A9008445842F9F0DA8131086BA39638340EE4554AC' }   # PrinterMonitor เครื่องกลาง PC (ไม่รวม 035 laptop) ; token + โค้ดจาก Wazuh group PrintCenter ; ขยายครบ 8 เครื่อง 24 ธ.ค. ; 031 น้องลงเอง 18 ธ.ค. รับช่วง 24 ธ.ค.
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

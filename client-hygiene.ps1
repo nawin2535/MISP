@@ -63,14 +63,14 @@ $Actions = @(
     @{ Id = 'vnclog1'; Agents = @('111'); File = '20261208-vnc-log.ps1'; Sha = 'DBAC97902B4BCD1B063CADEEA4EEAF5614EF49A35C373B8F78C0F8DE9FCE93A8' }
     @{ Id = 'vmtools1'; Agents = @('127'); File = '20261210-vmtools-remove.ps1'; Sha = 'D937181DFB7E9D3FE750EFF7939E821569BB3576674A0890BFAC86251ED33851' }
     @{ Id = 'wsearch1'; Agents = @('135'); File = '20261215-wsearch-repair.ps1'; Sha = '44C52A326BABBE869B33E1CA9F54C3C7153284BA053061BCA9F68F83FCA29551' }
-    @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'
-       Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
+    @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'; Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
     @{ Id = 'av1'; Agents = @('070', '141', '143', '146', '147', '037', '135', '145', '156'); Daily = $true; File = '20261223-av-state.ps1'; Sha = '34D223B19D5E48B0F7FB776ED9A760B2A297158A0602E9A158F68DF93E828CB7' }   # อ่านอย่างเดียว (เปิดจริง = $EnforceAgents ในไฟล์) ; อยู่ก่อน kms1 เพราะท้ายการ์ดถูกตัด
     @{ Id = 'kms1'; Agents = @('017', '018', '019', '020', '036', '037', '051', '070', '081', '085', '137', '034', '072', '076', '082', '083', '088', '108', '140', '141', '143', '144', '146', '147', '149', '150', '156', '157', '033', '035', '087', '112'); File = '20261218-kms-inventory.ps1'; Sha = '0BFE44D2B10C6F213B48729C3564F24E69AE3E2D51F1E9455ABCE51D42BA3B93' }   # เคส 2026-12-18-kmspico-fleet : อ่านอย่างเดียว
     @{ Id = 'rmt1'; Agents = @('017', '027', '028', '033', '034', '036', '038', '039', '040', '041', '042', '044', '049', '051', '053', '055', '060', '080', '081', '082', '085', '090', '095', '098', '099', '101', '107', '114', '115', '117', '118', '119', '124', '125', '126', '134', '136', '145', '146', '147', '149', '151', '153', '154', '156', '158'); File = '20261223-remote-usage.ps1'; Sha = '10D2CD33055B8DF73CE95BC776F3C816675991CE53E6BB26F41D682B9E29E456' }   # อ่านอย่างเดียว: โปรแกรมรีโมตอื่นมีคนใช้จริงไหม (ไม่รวมเครื่อง admin 011 014 015)
     @{ Id = 'pup1'; Agents = @('042', '056', '062', '076', '084', '100', '101', '108', '144', '148', '151', '154'); File = '20261224-pup-evidence.ps1'; Sha = '07F1D61B9725E0A190E30ECD2E911ADFD2C873E6C7C51D7EE364BAF9F6A8DED7' }   # อ่านอย่างเดียว: หลักฐานโปรแกรมไม่พึงประสงค์ก่อนถอน
     @{ Id = 'stg1'; Agents = @('023', '027', '041', '045', '046', '063', '084', '121', '138', '143', '145', '154'); File = '20261224-ext-evidence.ps1'; Sha = '3510A9E0CAA37A6C800B220833B2145B417150C0E88C0983B502986EE2A7ECFF' }   # อ่านอย่างเดียว: ส่วนขยาย browser ในรายชื่อมัลแวร์
     @{ Id = 'extb1'; Agents = @('062', '063', '111'); Daily = $true; File = '20261224-ext-filecr.ps1'; Sha = '734219633D25ECC717BE4F219241032761208B08249A0F547A4F9D2B8554B75A' }   # บล็อกส่วนขยายชุด FileCR (user อนุมัติ 24 ธ.ค.) ; Daily = เห็น on -> off บนการ์ด
+    @{ Id = 'rdp1'; Agents = @('060', '156'); File = '20261224-rdp-off.ps1'; Sha = '84BDEA218AE4FD4FDA8E278492744AD0ABD9B937210BCB51724C5CECD2B23726' }   # ปิด Remote Desktop ที่ไม่มีคนใช้ (user อนุมัติ 24 ธ.ค.) ; พบการใช้ใน 30 วัน = ไม่ปิด
     @{ Id = 'aut1'; Agents = @('006', '012', '013', '016', '021', '022', '023', '024', '026', '030', '031', '032', '043', '045', '046', '047', '048', '050', '052', '054', '057', '058', '059', '061', '063', '066', '067', '071', '075', '077', '078', '079', '086', '091', '092', '093', '094', '096', '097', '102', '103', '104', '106', '109', '110', '111', '113', '116', '120', '121', '122', '123', '127', '132', '138', '139', '142', '152', '155', '159'); File = '20261224-autoruns.ps1'; Sha = 'F53BE19DCA09851BEE139EEDD5B1E7488FBD59F802E14290B68EC973A4C796AE' }   # อ่านอย่างเดียว: จุดฝังตัว ; เครื่องที่มีงานอื่น 24 ธ.ค. เพิ่มรอบถัดไป (การ์ดยาวเกิน)
     # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'
@@ -82,7 +82,7 @@ $Actions = @(
     @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'
        Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }
     @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '01BF93963C280D1189B7378EB5082A20073C006CA2F32B61DC93F9A75675F8BA' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
-    @{ Id = 'pm1'; Agents = @('135'); Daily = $true; File = '20261222-printmon.ps1'; Sha = 'A1A774FFFDA6BCC691AA78A9008445842F9F0DA8131086BA39638340EE4554AC' }   # PrinterMonitor เครื่องกลาง PC (ไม่รวม 035 laptop) ; token + โค้ดจาก Wazuh group PrintCenter ; ramp 135 ก่อน
+    @{ Id = 'pm1'; Agents = @('018', '026', '037', '081', '120', '135', '137', '156'); Daily = $true; File = '20261222-printmon.ps1'; Sha = 'A1A774FFFDA6BCC691AA78A9008445842F9F0DA8131086BA39638340EE4554AC' }   # PrinterMonitor เครื่องกลาง PC (ไม่รวม 035 laptop) ; token + โค้ดจาก Wazuh group PrintCenter ; ขยายครบ 8 เครื่อง 24 ธ.ค.
 )
 $StateKey = Join-Path $RegRoot 'SSJMUK\ClientHygiene'
 $Inv      = [Globalization.CultureInfo]::InvariantCulture

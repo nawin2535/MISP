@@ -50,7 +50,7 @@ function Get-State([string]$ProfileDir, [string]$Id) {
 }
 
 try {
-    $seen = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object System.Collections.Generic.List[string]; $cp = 0
     foreach ($b in $Browsers.Keys) {
         $pn = 0
         foreach ($prof in @(Get-ChildItem -Path (Join-Path $Base "Users\*\AppData\Local\$($Browsers[$b])\User Data\*") -Directory -ErrorAction SilentlyContinue)) {
@@ -62,7 +62,10 @@ try {
                 $ver = if ($v) { $v[0].Name -replace '_.*$', '' -replace '[^0-9.]', '' } else { '-' }
                 $seen.Add("$t=$b/v$ver/$((Get-Item -LiteralPath $e).CreationTime.ToString('yyMMdd', $Inv))/$(Get-State $prof.FullName $Ids[$t])")
                 $keep = Join-Path $BackupDir "ext-$b-$pn-$t"
-                if ($Mode -eq 'fix' -and -not (Test-Path -LiteralPath $keep)) { Copy-Item -LiteralPath $e -Destination $keep -Recurse }
+                if ($Mode -eq 'fix' -and -not (Test-Path -LiteralPath $keep)) {
+                    # antivirus อาจขวางการอ่าน / สำเนา : ต้องยังบล็อกต่อ แค่รายงาน cpfail
+                    try { Copy-Item -LiteralPath $e -Destination $keep -Recurse } catch { $cp++ }
+                }
             }
         }
     }
@@ -98,7 +101,7 @@ try {
         $out.Add("$b=+$add/$($Ids.Count)")
     }
     $s = if ($seen.Count) { (@($seen) | Select-Object -First 5) -join ' ' } else { 'none' }
-    Set-Content -LiteralPath $ResultPath -Encoding ascii -Value "$($out -join ' ') | $s"
+    Set-Content -LiteralPath $ResultPath -Encoding ascii -Value "$($out -join ' ') | $s$(if ($cp) { " cpfail=$cp" })"
     if ($bad) { exit 2 }
     exit 0
 } catch {

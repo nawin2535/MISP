@@ -73,7 +73,8 @@ function Update-FullSig {
         $sec = [Math]::Min(170, (Get-Left) - 70)
         if ($sec -lt 20) { return 'dl-notime' }
         $u = 'https://go.microsoft.com/fwlink/?LinkID=121721&arch=' + $(if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' })
-        $rc = Invoke-Exe "$env:SystemRoot\System32\curl.exe" @('-sSfL', '-C', '-', '--max-time', "$sec", '-o', "`"$f`"", "`"$u`"") ($sec + 10)
+        # หลัง FortiGate / เน็ตที่ถาม CRL ไม่ได้ curl จะล้ม (35) ; ข้ามได้เพราะตรวจลายเซ็นไฟล์ก่อนรันเสมอ
+        $rc = Invoke-Exe "$env:SystemRoot\System32\curl.exe" @('-sSfL', '--ssl-no-revoke', '-C', '-', '--max-time', "$sec", '-o', "`"$f`"", "`"$u`"") ($sec + 10)
         # 28 = หมดเวลา, 18 / 56 = สายหลุด, -1 = เราตัดเอง -> เก็บไว้โหลดต่อ ; อย่างอื่นเริ่มใหม่
         if ($rc -ne 0) {
             $mb = if (Test-Path -LiteralPath $f) { [int]((Get-Item -LiteralPath $f).Length / 1MB) } else { 0 }

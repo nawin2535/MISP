@@ -59,6 +59,7 @@ $PxPins = [ordered]@{
 $ActMaxTries = 5
 $Actions = @(
     @{ Id = 'apc1'; Agents = @('041', '079', '086'); Daily = $true; File = '20261228-appctl.ps1'; Sha = '41EDB1900DB0477003B00C48CA6DFDF0CC6AAB9DAC92F3255E0557731A373BAF' }   # App Control audit ; แถวแรกเสมอ (การ์ดตัดท้าย) ; ถอน = ใส่ ID ใน $UndoAgents ของสคริปต์
+    @{ Id = 'wu1'; Agents = @('016', '030', '037', '042', '051', '052', '060', '062', '066', '071', '086', '087', '092', '094', '101', '115', '116', '120', '127', '132', '134', '135', '138', '139', '147', '152', '154'); File = '20261225-wu-assist.ps1'; Sha = '2B58C9D7F4633948D34ADDA75E87566AD91097DA11C62546B75FDE91EA529FCA' }   # เหตุที่ Windows Update ค้าง (อ่าน) + คืน DoSvc / เปิดแจ้งเตือน restart เฉพาะ $FixAgents ในไฟล์
     @{ Id = 'inst1'; Agents = @('053', '123'); File = '20261208-installer-clean.ps1'; Sha = '3A3B51658655CD107237AC776A319BFEBCBC627CCF159094D40D01C801D1788B' }
     @{ Id = 'vnclog1'; Agents = @('111'); File = '20261208-vnc-log.ps1'; Sha = 'DBAC97902B4BCD1B063CADEEA4EEAF5614EF49A35C373B8F78C0F8DE9FCE93A8' }
     @{ Id = 'vmtools1'; Agents = @('127'); File = '20261210-vmtools-remove.ps1'; Sha = 'D937181DFB7E9D3FE750EFF7939E821569BB3576674A0890BFAC86251ED33851' }
@@ -76,8 +77,7 @@ $Actions = @(
     # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'; Sha = 'D514C31C80E5338EE9E414C1D73836C035678CB759B92E6F3C215EB31053B216' }
     # default-deny pilot : บล็อกขาเข้าจาก IP ที่ไม่มี agent ในวงลูกข่าย (รายการจาก manager) ; ปิดฉุกเฉิน dd_switch.py off
-    @{ Id = 'dd1'; Agents = @('011', '030', '034', '046'); Daily = $true; File = '20261221-default-deny.ps1'
-       Sha = 'F7B7EF22B8D468E0E81505E35B7D49D7D8EEBE3D35B5CF944A07CBBF85DB8D29' }
+    @{ Id = 'dd1'; Agents = @('011', '030', '034', '046'); Daily = $true; File = '20261221-default-deny.ps1'; Sha = 'F7B7EF22B8D468E0E81505E35B7D49D7D8EEBE3D35B5CF944A07CBBF85DB8D29' }
     # ปิดโฆษณา Windows รายผู้ใช้ (pilot 086/087 ผ่าน 21 ธ.ค.) ; Daily = เก็บผู้ใช้ที่ login ภายหลัง แต่ตั้งให้คนละครั้งเดียว
     @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'
        Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }

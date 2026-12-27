@@ -2,7 +2,7 @@
 Onboard-Client.ps1 - ติดตั้งเครื่องลูกข่ายใหม่จาก USB (คู่กับโปรแกรมฝั่ง admin) ; เสียบ USB + รันครั้งเดียวจบ
 รัน: คลิกขวา Onboard-Client.cmd (บน USB หรือ copy ทั้งโฟลเดอร์ไปไว้ C:\install-sysmon ก่อนก็ได้) -> Run as administrator
   แสดง MAC -> ถามชื่อ agent / group / รหัส -> รอ admin paste CLI แล้วพิมพ์ IP ที่จอง -> ติดตั้งเองจนจบ -> แสดง agent ID
-ค่าที่ใช้ทุกเครื่อง (manager / รายชื่อ group / MSI) มาจาก onboard\site.json บน USB (ปุ่ม "เตรียม USB" ฝั่ง admin)
+ค่าที่ใช้ทุกเครื่อง (manager / fileserver / รายชื่อ group / MSI / Sysmon.zip) มาจาก onboard\site.json บน USB (ปุ่ม "เตรียม USB" ฝั่ง admin)
 รหัสลงทะเบียนพิมพ์ตอนรัน (ซ่อนตัวอักษร) เขียนลง authd.pass เฉพาะช่วงลงทะเบียนแล้วลบ ไม่ผ่าน argv / log
 -DryRun = แสดงลำดับขั้นโดยไม่แตะเครื่อง ; -Force = ติดตั้งทับเครื่องที่ลงทะเบียนแล้ว ; -LibOnly = โหลดฟังก์ชันอย่างเดียว (test)
 #>
@@ -13,8 +13,9 @@ $AgentDir = Join-Path ${env:ProgramFiles(x86)} 'ossec-agent'
 $TaskName = 'SSJMUK Cyber Update'
 $V1Name = 'v1_AgentInstallScript-sysmon-wazuh-activeresponse.ps1'
 # ไฟล์ที่ต้องอยู่ในเครื่องก่อนรันครั้งแรก ; ที่เหลือ (ssjmuk-task, sysmon config, active-response, vnc ฯลฯ) v1 / run-ssjmuk-task.bat ดึงเอง
-$NeedFiles = @($V1Name, 'run-ssjmuk-task.bat', 'setup-task-scheduler.ps1', 'setup-task-scheduler.bat', 'watchdog-task.ps1')
-$Steps = @('guard', 'info', 'copy', 'network', 'msi', 'msiexec', 'authd', 'v1', 'enroll', 'cleanup', 'fleet-task', 'schedule', 'verify')
+$NeedFiles = @($V1Name, 'run-ssjmuk-task.bat', 'setup-task-scheduler.ps1', 'setup-task-scheduler.bat', 'watchdog-task.ps1',
+    'Install-FortiGateCA.ps1', 'Fortinet_CA_SSL.cer')
+$Steps = @('guard', 'info', 'copy', 'network', 'ca', 'msi', 'msiexec', 'authd', 'v1', 'enroll', 'cleanup', 'fleet-task', 'schedule', 'verify')
 
 function Get-MacInfo([string]$Mac) {
     $h = ($Mac -replace '[\s:\-\.]', '').ToUpper()
@@ -43,10 +44,12 @@ function Test-Ipv4([string]$Ip) {
 
 function Test-SiteJson($J) {
     $e = @()
-    if ($J.schema -ne 2) { $e += 'site.json is not schema 2 (prepare the USB again)' }
+    if ($J.schema -ne 3) { $e += 'site.json is not schema 3 (prepare the USB again)' }
     if ("$($J.manager)" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{2,252}$') { $e += 'site.json: bad manager' }
     if ("$($J.msi_name)" -notmatch '^wazuh-agent-[0-9.]+-\d+\.msi$') { $e += 'site.json: bad msi_name' }
     if ("$($J.msi_sha256)" -notmatch '^[0-9a-f]{64}$') { $e += 'site.json: bad msi_sha256' }
+    if ("$($J.sysmon_sha256)" -notmatch '^[0-9a-f]{64}$') { $e += 'site.json: bad sysmon_sha256' }
+    if ("$($J.fileserver)" -notmatch '^http://[A-Za-z0-9][A-Za-z0-9.-]{2,252}:\d{2,5}$') { $e += 'site.json: bad fileserver' }
     if (@($J.groups).Count -eq 0 -or @($J.groups | Where-Object { "$_" -notmatch '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' }).Count) { $e += 'site.json: bad groups' }
     return , $e
 }
@@ -116,6 +119,17 @@ function Copy-NeedFiles([string]$Src, [string]$Dst) {
     foreach ($f in $NeedFiles) { Copy-Item -LiteralPath (Join-Path $Src $f) -Destination (Join-Path $Dst $f) -Force -ErrorAction Stop }
 }
 
+function Test-FileSha([string]$Path, [string]$Sha) {
+    return ((Test-Path -LiteralPath $Path) -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ieq $Sha)
+}
+
+function Test-CaTrusted([string]$CerPath) {
+    try {
+        $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2($CerPath)
+        return (Test-Path -LiteralPath "Cert:\LocalMachine\Root\$($c.Thumbprint)")
+    } catch { return $false }
+}
+
 function Test-SamePath([string]$A, [string]$B) { return ([IO.Path]::GetFullPath($A).TrimEnd('\') -ieq [IO.Path]::GetFullPath($B).TrimEnd('\')) }
 
 function Test-ResultOk([string]$AgentId, $Checks) { return ($AgentId -ne '' -and @($Checks | Where-Object { $_.status -ne 'ok' }).Count -eq 0) }
@@ -166,7 +180,7 @@ $script:Started = $false; $script:AgentName = ''; $script:Groups = ''; $script:I
 function Stop-Onboard([string]$Msg) {
     Write-Log "STOPPED: $Msg" Red
     if ($script:Started) {
-        Write-Log 'Fix it, then run Onboard-Client.cmd again. To stop for today: press button 2 on the admin PC and paste its CLI.' Yellow
+        Write-Log 'Fix it, then run Onboard-Client.cmd again (no new CLI needed).' Yellow
         Save-LogToUsb
     }
     exit 1
@@ -231,18 +245,19 @@ Invoke-Step 'info' {
     try { $script:pw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
     if ([string]::IsNullOrWhiteSpace($script:pw)) { Stop-Onboard 'No password entered' }
     Write-Log "agent $($script:AgentName)  group $($script:Groups)" White
-    Write-Log 'NOW ON THE ADMIN PC: type this MAC + agent name + department + IP, press button 1, paste CLI set 1 into FortiGate.' Yellow
+    Write-Log 'NOW ON THE ADMIN PC: type this MAC + agent name + department + IP, press button 1, paste the CLI into FortiGate.' Yellow
 }
 Invoke-Step 'copy' {
+    if (-not (Test-FileSha (Join-Path $UsbDir 'Sysmon.zip') $J.sysmon_sha256)) { Stop-Onboard 'Sysmon.zip is missing or not the prepared one - prepare the USB again' }
     if (Test-SamePath $UsbDir $Dest) { $m = @(Get-MissingFiles $Dest); if ($m.Count) { Stop-Onboard "Missing files: $($m -join ', ') - prepare the USB again" }; Write-Log "  already in $Dest"; return }
-    try { Copy-NeedFiles $UsbDir $Dest } catch { Stop-Onboard $_.Exception.Message }
-    Write-Log "  copied $($NeedFiles.Count) files -> $Dest"
+    try { Copy-NeedFiles $UsbDir $Dest; Copy-Item -LiteralPath (Join-Path $UsbDir 'Sysmon.zip') -Destination $Dest -Force -ErrorAction Stop } catch { Stop-Onboard $_.Exception.Message }
+    Write-Log "  copied $($NeedFiles.Count + 1) files -> $Dest"
 }
 Invoke-Step 'network' {
-    $need = @(@($J.manager, 1514), @($J.manager, 1515), @('raw.githubusercontent.com', 443), @('download.sysinternals.com', 443))
+    $need = @(@($J.manager, 1514), @($J.manager, 1515), @(([Uri]$J.fileserver).Host, ([Uri]$J.fileserver).Port))
     $want = ''; $pass = $false
     for ($try = 1; $try -le 30 -and -not $pass; $try++) {
-        $q = if ($want) { "Enter = try $want again, or type another IP, Q = quit" } else { 'After CLI set 1 is pasted, type the reserved IP of this PC (Q = quit)' }
+        $q = if ($want) { "Enter = try $want again, or type another IP, Q = quit" } else { 'After the CLI is pasted, type the reserved IP of this PC (Q = quit)' }
         $a = "$(Read-Host $q)".Trim()
         if ($a -ieq 'q') { Stop-Onboard 'Quit before install (nothing installed)' }
         if ($a) { if (Test-Ipv4 $a) { $want = $a } else { Write-Log '  Not a valid IP' Yellow; continue } }
@@ -254,15 +269,20 @@ Invoke-Step 'network' {
             for ($i = 0; $i -lt 10 -and (Get-LanIps) -notcontains $want; $i++) { Start-Sleep -Seconds 2 }
         }
         $ips = @(Get-LanIps)
-        if ($ips -notcontains $want) { Write-Log "  This PC got IP '$($ips -join ', ')' not $want -> check that set 1 is pasted and the MAC is the one IN USE" Yellow; continue }
+        if ($ips -notcontains $want) { Write-Log "  This PC got IP '$($ips -join ', ')' not $want -> check that the CLI is pasted and the MAC is the one IN USE" Yellow; continue }
         $bad = @()
         foreach ($n in $need) { $ok = Test-TcpPort $n[0] $n[1]; Write-Log ('  {0}:{1} {2}' -f $n[0], $n[1], $(if ($ok) { 'ok' } else { 'FAILED' })); if (-not $ok) { $bad += "$($n[0]):$($n[1])" } }
-        if ($bad.Count) { Write-Log "  IP is right but cannot reach: $($bad -join ', ') -> check that all of set 1 is pasted (policy part)" Yellow; continue }
+        if ($bad.Count) { Write-Log "  IP is right but cannot reach: $($bad -join ', ') -> check that all of the CLI is pasted (group part)" Yellow; continue }
         $pass = $true
     }
     if (-not $pass) { Stop-Onboard 'Network is not ready' }
     $script:Ip = $want
     Write-Log "  IP $want OK - the rest is automatic, please wait" Green
+}
+Invoke-Step 'ca' {
+    # หลัง paste CLI เครื่องนี้ผ่าน deep inspection แล้ว -> ลง CA ก่อนขั้นที่อาจใช้ HTTPS ; ล้ม = ไปต่อ แล้วขั้น verify ขึ้น FAIL (งานฟลีตลงซ้ำให้ทุกวัน)
+    try { & (Join-Path $Dest 'Install-FortiGateCA.ps1') -CertPath (Join-Path $Dest 'Fortinet_CA_SSL.cer') *>&1 | ForEach-Object { Write-Log "  ca: $_" } }
+    catch { Write-Log "  ca stopped: $($_.Exception.Message)" Red }
 }
 Invoke-Step 'msi' {
     $script:msi = Join-Path $UsbDir $J.msi_name
@@ -290,7 +310,7 @@ try {
     }
     Invoke-Step 'v1' {
         $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 0
-        # v1 เรียก Invoke-WebRequest แบบไม่ใส่ -UseBasicParsing: PowerShell รุ่นอัปเดตใหม่อาจหยุดถามยืนยัน
+        # กันคำสั่งโหลดที่ลืมใส่ -UseBasicParsing: PowerShell รุ่นอัปเดตใหม่อาจหยุดถามยืนยัน
         $global:PSDefaultParameterValues = @{ 'Invoke-WebRequest:UseBasicParsing' = $true }; $global:ProgressPreference = 'SilentlyContinue'
         # v1 บรรทัดแรกตั้ง execution policy: ใต้ process Bypass คำสั่งนี้โยน error และใน try นี้ = v1 หยุดทั้งตัว (เครื่องจริง 15 ธ.ค. 69) -> ตั้งค่าสุดท้ายเองข้างล่าง
         function Set-ExecutionPolicy { }
@@ -335,6 +355,7 @@ Invoke-Step 'verify' {
     Add-Check 'authd.pass' (-not ($authd -and (Test-Path -LiteralPath $authd))) 'temporary password file is gone'
     # งานฟลีต restart service เอง -> รอให้กลับมาก่อนตัดสิน
     for ($i = 0; $i -lt 20 -and $agentId -and (Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -ne 'Running'; $i++) { Start-Sleep -Seconds 3 }
+    Add-Check 'ca' (Test-CaTrusted (Join-Path $Dest 'Fortinet_CA_SSL.cer')) 'firewall CA in Trusted Root'
     Add-Check 'WazuhSvc' ((Get-Service WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running')
     Add-Check 'Sysmon' (@(Get-Service Sysmon64, Sysmon -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' }).Count -gt 0)
     # shared agent.conf มาถึงหลังลงทะเบียนราว 1 นาที -> รอได้ถึง 3 นาทีก่อนตัดสิน

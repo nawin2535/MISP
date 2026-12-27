@@ -18,41 +18,69 @@ if (!(Test-Path -Path $InstallDir)) {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 }
 
-# Define Sysmon download URL
-$SysmonUrl = "https://download.sysinternals.com/files/Sysmon.zip"
-$ZipPath = "${InstallDir}\Sysmon.zip"
+# Sources: office file server first (plain HTTP, works before internet login and without the firewall CA), GitHub when outside the office
+$FleetSources = @("http://cyberupdate-mdo.moph.go.th:19080", "https://raw.githubusercontent.com/nawin2535/MISP/refs/heads/main")
 
-# Download Sysmon
-try {
-    Invoke-WebRequest -Uri $SysmonUrl -OutFile $ZipPath
-    Write-Output "Downloaded Sysmon to ${ZipPath}"
-} catch {
-    Write-Output "Error: Failed to download Sysmon"
-    exit 1
+function Get-FleetFile([string]$RelPath, [string]$OutFile, [string]$MustContain) {
+    # MustContain: a login page or an error page also answers HTTP 200 -> never keep it as a script
+    $tmp = "${OutFile}.new"
+    foreach ($src in $FleetSources) {
+        try {
+            Invoke-WebRequest -Uri "$src/$RelPath" -OutFile $tmp -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+            if (-not [IO.File]::ReadAllText($tmp).Contains($MustContain)) { throw "unexpected content" }
+            Move-Item -LiteralPath $tmp -Destination $OutFile -Force -ErrorAction Stop
+            Write-Output "Downloaded $RelPath from $src"
+            $script:FleetFileOk = $true
+            return
+        } catch {
+            Write-Output "Warning: $RelPath from $src - $($_.Exception.Message)"
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $script:FleetFileOk = $false
 }
 
-# Extract Zip file
-try {
-    Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force
-    Write-Output "Extracted Sysmon to ${InstallDir}"
-} catch {
-    Write-Output "Error: Failed to extract Sysmon"
-    exit 1
+function Expand-SignedSysmon([string]$Zip) {
+    try { Expand-Archive -Path $Zip -DestinationPath $InstallDir -Force -ErrorAction Stop } catch { return $false }
+    foreach ($exe in "Sysmon.exe", "Sysmon64.exe") {
+        $sig = Get-AuthenticodeSignature -LiteralPath "${InstallDir}\$exe" -ErrorAction SilentlyContinue
+        if (-not $sig -or $sig.Status -ne "Valid" -or "$($sig.SignerCertificate.Subject)" -notmatch "O=Microsoft Corporation") {
+            Remove-Item -LiteralPath "${InstallDir}\$exe" -Force -ErrorAction SilentlyContinue
+            return $false
+        }
+    }
+    return $true
+}
+
+# Sysmon.zip: from the USB if it is there, else from Microsoft ; run only when both exe are signed by Microsoft
+$SysmonUrl = "https://download.sysinternals.com/files/Sysmon.zip"
+$ZipPath = "${InstallDir}\Sysmon.zip"
+$SysmonReady = $false
+if (Test-Path -LiteralPath $ZipPath) {
+    $SysmonReady = Expand-SignedSysmon $ZipPath
+    Write-Output "Sysmon.zip already on this PC, signature ok: $SysmonReady"
+}
+if (-not $SysmonReady) {
+    try {
+        Invoke-WebRequest -Uri $SysmonUrl -OutFile $ZipPath -UseBasicParsing -ErrorAction Stop
+        Write-Output "Downloaded Sysmon to ${ZipPath}"
+    } catch {
+        Write-Output "Error: Failed to download Sysmon"
+        exit 1
+    }
+    if (-not (Expand-SignedSysmon $ZipPath)) {
+        Write-Output "Error: Failed to extract Sysmon or signature is not valid"
+        exit 1
+    }
 }
 
 ## Test : ##
 ## $InstallDir = "C:\install-sysmon"
 
-# Define Sysmon configuration file download URL
-# $SysmonConfigUrl = "https://raw.githubusercontent.com/cti-misp/MISP/refs/heads/main/sysmon/sysmonconfig-export.xml"
-$SysmonConfigUrl = "https://raw.githubusercontent.com/nawin2535/MISP/refs/heads/main/sysmonconfig-export-v2.xml"
-$ConfigPath = "${InstallDir}\sysmonconfig-export.xml"
-
 # Download Sysmon configuration file
-try {
-    Invoke-WebRequest -Uri $SysmonConfigUrl -OutFile $ConfigPath
-    Write-Output "Downloaded Sysmon configuration to ${ConfigPath}"
-} catch {
+$ConfigPath = "${InstallDir}\sysmonconfig-export.xml"
+Get-FleetFile "sysmonconfig-export-v2.xml" $ConfigPath "<Sysmon schemaversion"
+if (-not $FleetFileOk) {
     Write-Output "Error: Failed to download Sysmon configuration"
     exit 1
 }
@@ -147,31 +175,14 @@ $ActiveResponsePath = "${SystemDrive}:\Program Files (x86)\ossec-agent\active-re
 ## Test : ##
 ## $ActiveResponsePath = "C:\Program Files (x86)\ossec-agent\active-response\bin"
 
-# Define action-script file download URL
-## $ActionScriptUrl = "https://raw.githubusercontent.com/cti-misp/MISP/refs/heads/main/active-response/action-script.bat"
-$ActionScriptUrl = "https://raw.githubusercontent.com/nawin2535/MISP/refs/heads/main/wazuh/active-response/bin/action-script.bat"
-$SaveActionScriptPath = "${ActiveResponsePath}\action-script.bat"
-
-# Download Sysmon configuration file
-try {
-    Invoke-WebRequest -Uri $ActionScriptUrl -OutFile $SaveActionScriptPath
-    Write-Output "Downloaded action-script to ${SaveActionScriptPath}"
-} catch {
+Get-FleetFile "wazuh/active-response/bin/action-script.bat" "${ActiveResponsePath}\action-script.bat" "block-malicious.ps1"
+if (-not $FleetFileOk) {
     Write-Output "Error: Failed to download action-script"
     exit 1
 }
 
-
-# Define block-malicious file download URL
-# $BlockMalUrl = "https://raw.githubusercontent.com/cti-misp/MISP/refs/heads/main/active-response/block-malicious.ps1"
-$BlockMalUrl = "https://raw.githubusercontent.com/nawin2535/MISP/refs/heads/main/wazuh/active-response/bin/block-malicious.ps1"
-$SaveBlockMalPath = "${ActiveResponsePath}\block-malicious.ps1"
-
-# Download Sysmon configuration file
-try {
-    Invoke-WebRequest -Uri $BlockMalUrl -OutFile $SaveBlockMalPath
-    Write-Output "Downloaded block-malicious to ${SaveBlockMalPath}"
-} catch {
+Get-FleetFile "wazuh/active-response/bin/block-malicious.ps1" "${ActiveResponsePath}\block-malicious.ps1" "Wazuh Active Response"
+if (-not $FleetFileOk) {
     Write-Output "Error: Failed to download block-malicious"
     exit 1
 }

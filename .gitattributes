@@ -6,3 +6,5 @@ actions/** -text
 run-ssjmuk-task.bat -text
 # Onboard-Client.cmd: cmd ต้องการ CRLF -> เก็บ byte ตรง
 Onboard-Client.cmd -text
+# ตัวติดตั้งถูก pin SHA256 : ห้ามแปลง byte
+*.msi binary

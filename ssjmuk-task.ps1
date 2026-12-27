@@ -27,9 +27,11 @@ $FileServerBaseUrl = "http://cyberupdate-mdo.moph.go.th:19080"
 $DiscordWebhookUrl = "https://discord.com/api/webhooks/1485825229547901110/tGVBhaf47J26DYuWaxlaHvUzXF3iKop1TxqSCSFPUn_nEx-2iJTbMRctZfjgYrtMGaFY"
 
 # Step 7: Wazuh Agent Upgrade Configuration
-# แก้ไขค่านี้เมื่อต้องการ upgrade เป็น version ใหม่
-$VersionWazuh  = "4.14.11"
-$URL_Download  = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.11-1.msi"
+# ยกรุ่น = วาง MSI ใน wazuh/msi/ + แก้ 3 ค่านี้พร้อมกัน ; ห้ามใหม่กว่า manager
+# MSI มาจาก file server ก่อน (เครื่องที่ยังไม่ login เน็ตก็อัปได้) ; pin SHA256 เพราะรันเป็น SYSTEM และ file server เป็น HTTP
+$VersionWazuh   = "4.14.12"
+$WazuhMsiSha256 = "771889B0E84B40CEF96A4C68AA449AB383423F4950C876A74991FA5399DA80EF"
+$URL_Download   = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.12-1.msi"
 
 # Step 5: restart WazuhSvc = fim.db ตั้งต้นใหม่ (สแกนแรกหลัง start ไม่ออก alert) -> registry ที่ถูกแก้ระหว่างสแกนเช้า
 # (resume จาก Fast Startup) กับ 10:00 หายจาก FIM (เคส 32.100 2 ธ.ค. 2569 ; วัด 3 ธ.ค. 2569: 57 เครื่องสแกนเช้าออก alert ได้)
@@ -542,7 +544,9 @@ function Get-StagedDownload {
     } else {
         # primary (file server) เฉพาะเมื่อตั้งค่าจริงแล้ว, ตามด้วย GitHub เสมอ
         if ($FileServerBaseUrl -and ($FileServerBaseUrl.Trim() -ne "") -and ($FileServerBaseUrl -notmatch '<host>')) {
-            $sources += @{ Name = "FileServer"; Url = "$FileServerBaseUrl/$RelPath"; TimeoutSec = 10; Retries = 1 }
+            # รอบนี้เคยโหลดจาก file server ได้ = อยู่ในสำนักงาน -> พลาดไฟล์เดียวให้ลองซ้ำ ; เครื่องนอกสำนักงานไม่ต้องเสียเวลารอ
+            $fsTries = if ($script:FetchSources -and $script:FetchSources.ContainsKey("FileServer")) { 2 } else { 1 }
+            $sources += @{ Name = "FileServer"; Url = "$FileServerBaseUrl/$RelPath"; TimeoutSec = 10; Retries = $fsTries; Delay = 3 }
         }
         $sources += @{ Name = "GitHub"; Url = "$GitHubBaseUrl/$RelPath"; TimeoutSec = 60; Retries = $GitHubRetries }
     }
@@ -566,7 +570,7 @@ function Get-StagedDownload {
             } catch {
                 Write-Log "Fetch '$RelPath' <- $($src.Name) failed: $($_.Exception.Message)" "WARNING"
             }
-            if ($attempt -lt $src.Retries) { Start-Sleep -Seconds $RetryDelaySeconds }
+            if ($attempt -lt $src.Retries) { Start-Sleep -Seconds $(if ($src.Delay) { $src.Delay } else { $RetryDelaySeconds }) }
         }
     }
 
@@ -1149,10 +1153,86 @@ function Invoke-Step6-BlockFoxitFirewall {
     return $true
 }
 
+function Get-SystemDriveFreeMB {
+    try { [math]::Floor((New-Object System.IO.DriveInfo($env:SystemDrive)).AvailableFreeSpace / 1MB) } catch { $null }
+}
+
+# สร้างโฟลเดอร์ (และชั้นบน) ; เจอ junction / symlink = มีคนวางไว้ให้ชี้ไปที่อื่น -> ไม่ใช้
+function Initialize-InstallerDir([string]$Dir) {
+    foreach ($d in @((Split-Path $Dir), $Dir)) {
+        if (Test-Path -LiteralPath $d) {
+            if ((Get-Item -LiteralPath $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "reparse point: $d" }
+        } else { New-Item -ItemType Directory -Path $d -Force -ErrorAction Stop | Out-Null }
+    }
+    return $Dir
+}
+
+# โหลดตัวติดตั้งที่ pin SHA256 : คืนชื่อแหล่งที่ได้ไฟล์ถูกต้อง หรือ $null ; ไฟล์ผิด hash ไม่ถูกย้ายเข้า Destination
+function Get-PinnedInstaller {
+    param(
+        [Parameter(Mandatory=$true)] [string]$RelPath,
+        [Parameter(Mandatory=$true)] [string]$VendorUrl,
+        [Parameter(Mandatory=$true)] [string]$Sha256,
+        [Parameter(Mandatory=$true)] [string]$Destination
+    )
+    $sources = @()
+    if ($FileServerBaseUrl -and $FileServerBaseUrl.Trim() -and $FileServerBaseUrl -notmatch '<host>') {
+        $sources += @{ Name = "FileServer"; Url = "$FileServerBaseUrl/$RelPath"; TimeoutSec = 20; Retries = 2 }
+    }
+    $sources += @{ Name = "GitHub"; Url = "$GitHubBaseUrl/$RelPath"; TimeoutSec = 60; Retries = 2 }
+    $sources += @{ Name = "Vendor"; Url = $VendorUrl; TimeoutSec = 60; Retries = 1 }
+
+    $tmp = "$Destination.tmp"
+    $ProgressPreference = 'SilentlyContinue'
+    foreach ($src in $sources) {
+        for ($attempt = 1; $attempt -le $src.Retries; $attempt++) {
+            Write-Log "Fetch '$RelPath' <- $($src.Name) (attempt $attempt/$($src.Retries))" "INFO"
+            try {
+                Invoke-WebRequest -Uri $src.Url -OutFile $tmp -UseBasicParsing -TimeoutSec $src.TimeoutSec -ErrorAction Stop
+                $hash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256 -ErrorAction Stop).Hash
+                if ($hash -eq $Sha256) {
+                    Move-Item -LiteralPath $tmp -Destination $Destination -Force -ErrorAction Stop
+                    Write-Log "Fetched '$RelPath' <- $($src.Name), SHA256 matches" "SUCCESS"
+                    $script:FetchSources[$src.Name] = 1 + [int]$script:FetchSources[$src.Name]
+                    return $src.Name
+                }
+                Write-Log "SHA256 mismatch for '$RelPath' <- $($src.Name): $hash" "WARNING"
+            } catch {
+                Write-Log "Fetch '$RelPath' <- $($src.Name) failed: $($_.Exception.Message)" "WARNING"
+            }
+            if ($attempt -lt $src.Retries) { Start-Sleep -Seconds 5 }
+        }
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $null
+}
+
+# คืน exit code ของ msiexec ; -1 = เกินเวลา ; 1618 (มีตัวติดตั้งอื่นทำงานอยู่ เช่น Windows Update) รอแล้วลองอีกครั้ง
+function Invoke-MsiInstall([string]$MsiPath, [string]$LogPath, [int]$TimeoutSec = 600, [int]$BusyWaitSec = 120) {
+    foreach ($try in 1, 2) {
+        $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -PassThru -ErrorAction Stop `
+                           -ArgumentList "/i `"$MsiPath`" /q /norestart /l*v `"$LogPath`""
+        $null = $p.Handle   # ไม่จับ handle ไว้ ExitCode จะว่างใน PowerShell 5.1
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) { return -1 }
+        if ($p.ExitCode -ne 1618 -or $try -eq 2) { return [int]$p.ExitCode }
+        Write-Log "Another installation is in progress (1618), waiting $BusyWaitSec s" "WARNING"
+        Start-Sleep -Seconds $BusyWaitSec
+    }
+}
+
+function Test-ServiceStartedAfter([string]$Name, [datetime]$Since) {
+    try {
+        $svc = Get-CimInstance Win32_Service -Filter "Name='$Name'" -ErrorAction Stop
+        if (-not $svc -or $svc.State -ne 'Running' -or -not $svc.ProcessId) { return $false }
+        return (Get-Process -Id $svc.ProcessId -ErrorAction Stop).StartTime -gt $Since
+    } catch { return $false }
+}
+
 function Invoke-Step7-UpgradeWazuhAgent {
     param(
         [Parameter(Mandatory=$true)] [string]$TargetVersion,
-        [Parameter(Mandatory=$true)] [string]$DownloadUrl
+        [Parameter(Mandatory=$true)] [string]$DownloadUrl,
+        [Parameter(Mandatory=$true)] [string]$Sha256
     )
 
     Write-Log "========================================" "INFO"
@@ -1200,89 +1280,89 @@ function Invoke-Step7-UpgradeWazuhAgent {
 
     Write-Log "Upgrade required: $CurrentVersion -> $TargetVersion" "INFO"
 
-    # ── 2. ตรวจ internet ก่อน download ────────────────────────────────────────
-    if (-not (Test-InternetConnection)) {
-        Write-Log "No internet connection. Cannot download installer." "ERROR"
+    # ── 2. พื้นที่ว่าง: MSI ถอนของเก่าก่อนลงของใหม่ ดิสก์เต็มกลางทาง = เครื่องไม่มี agent ─────
+    $script:WazuhVersionInfo = "v$CurrentVersion, target v$TargetVersion"
+    $FreeMB = Get-SystemDriveFreeMB
+    if ($null -ne $FreeMB -and $FreeMB -lt 500) {
+        Write-Log "Only $FreeMB MB free on system drive. Skipping upgrade." "ERROR"
+        $script:WazuhVersionInfo += " FAIL: disk $FreeMB MB free"
         return $false
     }
 
-    # ── 3. Download MSI ────────────────────────────────────────────────────────
+    # ── 3. Download MSI (file server -> GitHub -> ผู้ผลิต) ─────────────────────
+    # โฟลเดอร์ใต้ Program Files: TEMP ผู้ใช้ทั่วไปเขียนได้ สลับไฟล์หลังตรวจ hash ได้
     $MsiFileName = Split-Path $DownloadUrl -Leaf
-    $TempDir     = Join-Path $env:TEMP "WazuhUpgrade"
-    $MsiPath     = Join-Path $TempDir $MsiFileName
-
+    $MsiPath     = $null
     try {
-        if (-not (Test-Path $TempDir)) {
-            New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
-        }
-        Write-Log "Downloading installer to: $MsiPath" "INFO"
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $MsiPath -UseBasicParsing -ErrorAction Stop
-        $MsiBytes = (Get-Item $MsiPath).Length
-        $MsiSize  = [math]::Round($MsiBytes / 1048576, 2)
-        Write-Log "Download complete: $MsiSize MB" "SUCCESS"
+        $MsiDir  = Initialize-InstallerDir (Join-Path $env:ProgramFiles "SSJMUK\installers")
+        $MsiPath = Join-Path $MsiDir $MsiFileName
+        $Source  = Get-PinnedInstaller -RelPath "wazuh/msi/$MsiFileName" -VendorUrl $DownloadUrl -Sha256 $Sha256 -Destination $MsiPath
     } catch {
-        Write-Log "Download failed: $($_.Exception.Message)" "ERROR"
+        Write-Log "Installer download error: $($_.Exception.Message)" "ERROR"
+        $Source = $null
+    }
+    if (-not $Source) {
+        $script:WazuhVersionInfo += " FAIL: download"
         return $false
     }
 
-    # ── 4. Run installer (Wazuh docs: .\wazuh-agent-x.x.x-1.msi /q) ──────────
-    # /q  = quiet (no UI)
-    # /norestart = ไม่ reboot อัตโนมัติ
-    Write-Log "Running installer: $MsiPath /q" "INFO"
-    try {
-        $InstallArgs = "/i `"$MsiPath`" /q /norestart"
-        $Process = Start-Process -FilePath "msiexec.exe" `
-                                 -ArgumentList $InstallArgs `
-                                 -Wait -PassThru -ErrorAction Stop
-        Write-Log "Installer exited with code: $($Process.ExitCode)" "INFO"
-
-        # msiexec exit codes: 0 = success, 3010 = success + reboot required
-        if ($Process.ExitCode -eq 0 -or $Process.ExitCode -eq 3010) {
-            if ($Process.ExitCode -eq 3010) {
-                Write-Log "Installer requests reboot - please restart the machine when convenient." "WARNING"
-            }
-        } else {
-            Write-Log "Installer returned non-zero exit code: $($Process.ExitCode)" "ERROR"
-            return $false
-        }
-    } catch {
+    # ── 4. Run installer ───────────────────────────────────────────────────────
+    $InstallStart = Get-Date
+    $MsiLog = "$MsiPath.log"
+    try { $Code = Invoke-MsiInstall -MsiPath $MsiPath -LogPath $MsiLog }
+    catch {
+        # ห้ามหลุดออกไป: main ไม่มี catch รายขั้น -> Step 8-11 จะไม่ถูกรัน
         Write-Log "Failed to run installer: $($_.Exception.Message)" "ERROR"
+        $Code = -2
+    }
+    Write-Log "Installer exited with code: $Code" "INFO"
+    if ($Code -eq -1) {
+        # ไม่ kill: ตัวติดตั้งจริงอยู่ใน service ของ Windows Installer ตัดกลางทางเสี่ยง agent พัง ; ไฟล์คงไว้เพราะยังถูกใช้
+        Write-Log "Installer still running after the time limit" "ERROR"
+        $script:WazuhVersionInfo += " FAIL: msi timeout"
         return $false
     }
+    Remove-Item -LiteralPath $MsiPath -Force -ErrorAction SilentlyContinue
+    if ($Code -ne 0 -and $Code -ne 3010) {
+        # log ของ msiexec เก็บไฟล์เดียวต่อรุ่น เขียนทับทุกครั้ง
+        Write-Log "Installer failed ($Code), see $MsiLog" "ERROR"
+        $script:WazuhVersionInfo += " FAIL: msi $Code"
+        return $false
+    }
+    Remove-Item -LiteralPath $MsiLog -Force -ErrorAction SilentlyContinue
+    if ($Code -eq 3010) { Write-Log "Installer requests reboot - please restart the machine when convenient." "WARNING" }
 
     # ── 5. Verify version หลัง upgrade ────────────────────────────────────────
     Start-Sleep -Seconds 5   # รอ installer replace wazuh-agent.exe เสร็จ
+    $NewVersion = $null
     try {
         $NewVersion = (Get-Item $AgentExe -ErrorAction Stop).VersionInfo.ProductVersion -replace '^v',''
         Write-Log "Installed version: $NewVersion (from wazuh-agent.exe ProductVersion)" "INFO"
-
-        if ([System.Version]$NewVersion -ge $TargetVer) {
-            Write-Log "Upgrade verified successfully: $CurrentVersion -> $NewVersion" "SUCCESS"
-            $script:WazuhVersionInfo = "v$CurrentVersion → v$NewVersion"
-        } else {
-            Write-Log "Version after install ($NewVersion) is still lower than target ($TargetVersion)" "WARNING"
-            $script:WazuhVersionInfo = "v$CurrentVersion → v$NewVersion (verify failed)"
-        }
+        $Verified = [System.Version]$NewVersion -ge $TargetVer
     } catch {
         Write-Log "Could not verify version after install: $($_.Exception.Message)" "WARNING"
+        $Verified = $false
     }
 
-    # ── 6. Restart Wazuh service ───────────────────────────────────────────────
-    Write-Log "Restarting WazuhSvc after upgrade..." "INFO"
-    $RestartOk = Invoke-Step5-RestartService
+    # ── 6. Service: MSI start ให้แล้วไม่ต้อง restart ซ้ำ (restart = สแกน SCA/FIM ใหม่ คิว agent เต็ม) ──
+    $RestartOk = $true
+    if (Test-ServiceStartedAfter -Name "WazuhSvc" -Since $InstallStart) {
+        Write-Log "WazuhSvc already running on the new version" "SUCCESS"
+    } else {
+        $RestartOk = Invoke-Step5-RestartService
+    }
+
+    if (-not $Verified) {
+        Write-Log "Version after install ($NewVersion) is not $TargetVersion" "ERROR"
+        $script:WazuhVersionInfo = "v$CurrentVersion -> v$NewVersion FAIL: verify"
+        return $false
+    }
+    $script:WazuhVersionInfo = "v$CurrentVersion -> v$NewVersion via $Source"
     if (-not $RestartOk) {
-        Write-Log "Service restart failed after upgrade - manual check required." "WARNING"
+        Write-Log "Service not running after upgrade - manual check required." "ERROR"
+        $script:WazuhVersionInfo += " FAIL: service not running"
+        return $false
     }
-
-    # ── 7. Cleanup temp file ───────────────────────────────────────────────────
-    try {
-        Remove-Item $MsiPath -Force -ErrorAction SilentlyContinue
-        Write-Log "Cleaned up temp installer: $MsiPath" "INFO"
-    } catch {
-        Write-Log "Could not remove temp file '$MsiPath': $($_.Exception.Message)" "WARNING"
-    }
-
     Write-Log "Step 7 completed successfully" "SUCCESS"
     return $true
 }
@@ -1847,7 +1927,7 @@ try {
         if (-not $Step6Result) { Write-Log "Step 6 failed (non-critical)" "WARNING" }
 
         # Step 7
-        $Step7Result = Invoke-Step7-UpgradeWazuhAgent -TargetVersion $VersionWazuh -DownloadUrl $URL_Download
+        $Step7Result = Invoke-Step7-UpgradeWazuhAgent -TargetVersion $VersionWazuh -DownloadUrl $URL_Download -Sha256 $WazuhMsiSha256
         $ScriptResults.Add(@{ Name = "Step7-UpgradeWazuhAgent"; Success = $Step7Result; Required = $false })
         if (-not $Step7Result) { Write-Log "Step 7 failed (non-critical)" "WARNING" }
 

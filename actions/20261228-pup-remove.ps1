@@ -4,6 +4,7 @@
 - ไม่รันตัวถอนของโปรแกรม (ไม่มีโหมดเงียบ + ของรายผู้ใช้อยู่ในที่ที่ผู้ใช้เขียนได้ = ยกสิทธิ์) ; ย้ายโฟลเดอร์เข้า BackupDir
 - hold = ไม่แตะอะไรเลย (exit 2) เมื่อถอนแล้วเครื่องอาจบูต / ต่อเน็ตไม่ได้: live driver กำลังทำงาน , filter driver ถูกอ้างเป็นตัวกรองอุปกรณ์ ,
   ref service อื่นใช้ไฟล์ driver เดียวกัน , nosvc มีไฟล์ driver แต่หา service ไม่เจอ (ตรวจไม่ได้) , winsock DLL อยู่ใน Winsock
+- 132 Norton = user อนุมัติ 28 ธ.ค. 69 (ไม่ใช่ตัวที่ซื้อ: ไม่มีโปรแกรม / service ในเครื่อง Defender ทำงาน)
 - ไม่อยู่ในไฟล์นี้: ReasonLabs (076 084 151) -> 20261229-rv-remove.ps1
 - 154 ทำ 2 จังหวะ: driver กรองเครือข่าย BdDci ทำงานอยู่ = แค่ปิดไม่ให้เปิดเอง (off=ok) ไม่หยุดสด (หยุดตัวกรองขณะใช้งาน = เสี่ยงจอฟ้า / เน็ตหลุด)
   หลัง Restart driver ไม่โหลดแล้วจึงถอนทั้งชุด ; Shut down ธรรมดาอาจไม่พอ (Fast Startup เก็บ driver ไว้) ; ข้อมูล 28 ธ.ค. ไม่มีกฎกรองถาวรที่พึ่ง driver
@@ -14,7 +15,7 @@
 #>
 param([string]$ResultPath, [string]$BackupDir, [string]$TestRoot, [string]$TestReg, [string]$TestPlan)
 $ErrorActionPreference = 'Stop'
-$Plan = @{ '148' = 'cp', 'mg', 'dp'; '151' = , 'bt'; '111' = , 'bc'; '154' = , 'wc'; '100' = , 'ho'; '101' = , 'ws' }
+$Plan = @{ '148' = 'cp', 'mg', 'dp'; '151' = , 'bt'; '111' = , 'bc'; '154' = , 'wc'; '100' = , 'ho'; '101' = , 'ws'; '132' = , 'ns' }
 $App = @{
     cp = @{ Dir = 'Program Files\CleanPro', 'Program Files (x86)\CleanPro'; Name = '^CleanPro$' }
     mg = @{ User = , 'MediaGet2'; Name = '^MediaGet$' }
@@ -24,6 +25,8 @@ $App = @{
         Drv = 'BdDci'; File = 'Windows\System32\drivers\bddci.sys'; Prep = 'BdDci', 'DCIService' }
     ho = @{ Dir = 'Program Files\Hola', 'Program Files (x86)\Hola'; Name = '^Hola( |$)' }
     ws = @{ Dir = 'Program Files\NoVirusThanks\Win Update Stop', 'Program Files (x86)\NoVirusThanks\Win Update Stop'; Name = '^NoVirusThanks Win Update Stop' }
+    # ตัวติดตั้ง Norton Security Scan (ของแถมฟรี) ที่ task ปลุกซ้ำ ; ไม่แตะ Norton ที่ติดตั้งใน Program Files
+    ns = @{ Dir = , 'ProgramData\NortonInstaller'; Name = '^NortonInstaller$' }
     dp = @{ Drv = 'disproc'; File = 'Windows\System32\drivers\360disproc64.sys' }
 }
 $Base = if ($TestRoot) { $TestRoot } else { $env:SystemDrive }
@@ -90,7 +93,7 @@ function Move-Item2([string]$From, [string]$Tag, [bool]$IsDir) {
 }
 function Get-Proc($Dirs) { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and (Test-InDirs $_.ExecutablePath $Dirs) }) }
 function Get-Tasks($Dirs) {
-    @(Get-ScheduledTask | Where-Object { @($_.Actions | Where-Object { $_.PSObject.Properties['Execute'] -and (Test-InDirs "$($_.Execute)" $Dirs) }).Count })
+    @(Get-ScheduledTask | Where-Object { @($_.Actions | Where-Object { $_.PSObject.Properties['Execute'] -and (Test-InDirs ([Environment]::ExpandEnvironmentVariables("$($_.Execute)")) $Dirs) }).Count })
 }
 # %APPDATA% ในค่าของผู้ใช้ต้องแปลงด้วยโฟลเดอร์ของผู้ใช้ ; สคริปต์รันเป็น SYSTEM ค่าที่ Windows แปลงให้จะเป็นของ SYSTEM
 function Get-RunValues($H, $Dirs) {

@@ -4,8 +4,9 @@
 - ไม่รันตัวถอนของโปรแกรม (ไม่มีโหมดเงียบ + ของรายผู้ใช้อยู่ในที่ที่ผู้ใช้เขียนได้ = ยกสิทธิ์) ; ย้ายโฟลเดอร์เข้า BackupDir
 - hold = ไม่แตะอะไรเลย (exit 2) เมื่อถอนแล้วเครื่องอาจบูต / ต่อเน็ตไม่ได้: live driver กำลังทำงาน , filter driver ถูกอ้างเป็นตัวกรองอุปกรณ์ ,
   ref service อื่นใช้ไฟล์ driver เดียวกัน , nosvc มีไฟล์ driver แต่หา service ไม่เจอ (ตรวจไม่ได้) , winsock DLL อยู่ใน Winsock
-- ไม่อยู่ในไฟล์นี้: ReasonLabs (076 084 151) และ driver BdDci ที่มากับ Web Companion (154) -> เก็บข้อมูลก่อนด้วย 20261228-rv-info.ps1
-  154 มีแผน wc แต่ยังไม่อยู่ใน Agents ของ client-hygiene: BdDci เปิดเองทุกครั้ง ถอนโปรแกรมที่คุมมันก่อน = ตัวกรองเครือข่ายทำงานต่อโดยไม่มีใครคุม
+- ไม่อยู่ในไฟล์นี้: ReasonLabs (076 084 151) -> 20261229-rv-remove.ps1
+- 154 ทำ 2 จังหวะ: driver กรองเครือข่าย BdDci ทำงานอยู่ = แค่ปิดไม่ให้เปิดเอง (off=ok) ไม่หยุดสด (หยุดตัวกรองขณะใช้งาน = เสี่ยงจอฟ้า / เน็ตหลุด)
+  หลัง Restart driver ไม่โหลดแล้วจึงถอนทั้งชุด ; Shut down ธรรมดาอาจไม่พอ (Fast Startup เก็บ driver ไว้) ; ข้อมูล 28 ธ.ค. ไม่มีกฎกรองถาวรที่พึ่ง driver
 - open.txt = รอบก่อนยังไม่จบสะอาด (รอบนี้ต้องทำต่อ แม้โฟลเดอร์ถูกย้ายไปแล้ว) ; มีคำว่า wu = ยังค้างคืน Windows Update
 ย้อนกลับ: แต่ละรอบอยู่ใน pupoff\<เวลา>\ ; moved.txt = ชื่อใน backup<tab>ที่เดิม (ย้ายกลับ) , reg-*.reg (reg import แล้ว Restart) , task-*.xml
 ผล: dir/svc/run/task/lnk = จำนวนที่เก็บ , doc = ไฟล์สื่อ/เอกสารในโฟลเดอร์ที่ย้าย (อยู่ใน backup ; + = นับไม่จบใน 60 วิ) , px = proxy ในเครื่อง (off = ปิดให้ , ? = ของโปรแกรมอื่น / ไม่รู้เจ้าของ ไม่แตะ) ,
@@ -19,7 +20,8 @@ $App = @{
     mg = @{ User = , 'MediaGet2'; Name = '^MediaGet$' }
     bt = @{ User = , 'AppData\Roaming\BitTorrent'; Name = '^BitTorrent$' }
     bc = @{ Dir = 'Program Files\BitComet', 'Program Files (x86)\BitComet'; Name = '^BitComet( \d|$)' }
-    wc = @{ Dir = 'Program Files\Lavasoft\Web Companion', 'Program Files (x86)\Lavasoft\Web Companion', 'ProgramData\Lavasoft\Web Companion'; Name = '^Web Companion$' }
+    wc = @{ Dir = 'Program Files\Lavasoft\Web Companion', 'Program Files (x86)\Lavasoft\Web Companion', 'ProgramData\Lavasoft\Web Companion'; Name = '^Web Companion$'
+        Drv = 'BdDci'; File = 'Windows\System32\drivers\bddci.sys'; Prep = 'BdDci', 'DCIService' }
     ho = @{ Dir = 'Program Files\Hola', 'Program Files (x86)\Hola'; Name = '^Hola( |$)' }
     ws = @{ Dir = 'Program Files\NoVirusThanks\Win Update Stop', 'Program Files (x86)\NoVirusThanks\Win Update Stop'; Name = '^NoVirusThanks Win Update Stop' }
     dp = @{ Drv = 'disproc'; File = 'Windows\System32\drivers\360disproc64.sys' }
@@ -227,9 +229,26 @@ try {
     foreach ($h in $hives) { $found += @(Get-Uninst $h.Reg $dirs $nameRx).Count + @(Get-RunValues $h $dirs).Count }
     if (-not $found) { Write-Result "$tag not-found"; exit 0 }
     $hold = @(Get-Hold @($mySvc | Where-Object { $_.PathName -match '(?i)\.sys$' }) $dirs $drvs $svcs $again | Select-Object -Unique)
-    if ($hold) { Write-Result "$tag hold=$($hold -join ',')"; exit 2 }
-
     $Bck = Join-Path $top (Get-Date).ToString('yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture)   # แยกรอบ: ห้ามทับ backup รอบก่อน
+    if ($hold) {
+        $prep = @($tags | ForEach-Object { $App[$_].Prep } | Where-Object { $_ })
+        $off = ''
+        # ติดแค่ driver ที่เตรียมปิดได้ = ปิดการเปิดเองไว้ รอ Restart ; ติดเหตุอื่นด้วย = ไม่แตะเลย
+        if ($prep -and -not @($hold | Where-Object { $_ -notin @($prep | ForEach-Object { "live:$_" }) })) {
+            $todo = @($mySvc | Where-Object { $_.Name -in $prep -and $_.StartMode -ne 'Disabled' })
+            if ($todo) { $null = New-Item -ItemType Directory -Path $Bck -Force }
+            foreach ($s in $todo) {
+                Step {
+                    if (-not $TestRoot) { Save-Key "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$($s.Name)" }
+                    if (Invoke-Sc 'config', $s.Name, 'start=', 'disabled') { throw 'sc-config' }
+                }
+            }
+            $off = " off=$(if ($c.fail) { 'fail' } else { 'ok' }) need-restart"
+        }
+        Write-Result "$tag hold=$($hold -join ',')$off"
+        exit 2
+    }
+
     $null = New-Item -ItemType Directory -Path $Bck -Force
     Set-Content -LiteralPath $open -Encoding ascii -Value $(if ($wuOff) { 'wu' } else { '-' })
     $nohive = @(foreach ($u in $users) {

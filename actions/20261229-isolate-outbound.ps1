@@ -5,8 +5,9 @@
 # เว้นไว้: OutKeep + gateway จริงของเครื่อง, DNS / DHCP server, printer ในเครือข่ายที่เครื่องนี้ใช้อยู่ (หาเอง), รายการ PrintVia ของ ssjmuk-isolate.conf
 #   PrintVia=<id เครื่องแชร์ ; 000 = printer ที่ไม่มี agent>:<ip>><client id>:<ip>,...
 # Windows Firewall: Block ชนะ Allow เสมอ -> เว้นด้วยการตัด IP ออกจากช่วงที่บล็อก ไม่ใช่สร้าง rule Allow
+# IPv6 ในวงเดียวกัน (fe80::/10) ปิดเฉพาะ TCP : Windows ใช้ต่อ SMB / RPC ข้ามเครื่องได้ ; ไม่ปิด ICMPv6 / UDP เพราะใช้หาเพื่อนบ้าน
 # printer ที่หา IP ไม่ได้ = ไม่สร้าง rule ใหม่ + exit 3 (WARN) : ไม่ให้พิมพ์เสียแบบเงียบ ; rule เดิมถ้ามีคงไว้
-# ถอน: $Mode = 'undo' (เปลี่ยน Sha ใน client-hygiene.ps1) ; รายเครื่อง: Remove-NetFirewallRule -DisplayName 'SSJMUK Isolate Outbound'
+# ถอน: $Mode = 'undo' (เปลี่ยน Sha ใน client-hygiene.ps1) ; รายเครื่อง: Remove-NetFirewallRule -DisplayName 'SSJMUK Isolate Outbound','SSJMUK Isolate Outbound IPv6'
 param(
     [string]$ResultPath, [string]$BackupDir,
     [string]$ConfigPath = "${env:ProgramFiles(x86)}\ossec-agent\shared\ssjmuk-isolate.conf",
@@ -14,7 +15,7 @@ param(
     [string]$Mode = 'apply'
 )
 $ErrorActionPreference = 'Stop'
-$name = 'SSJMUK Isolate Outbound'
+$name = 'SSJMUK Isolate Outbound'; $name6 = 'SSJMUK Isolate Outbound IPv6'; $net6 = 'fe80::/10'
 $Nets = @()   # จาก OutNets= (ค่าของหน่วยงานไม่อยู่ใน repo public)
 $maxPrinters = 10
 $ipRx = '^\d{1,3}(\.\d{1,3}){3}$'
@@ -22,7 +23,8 @@ function Write-Result([string]$Text, [int]$Code) {
     Set-Content -LiteralPath $ResultPath -Encoding ascii -Value $Text
     exit $Code
 }
-function Get-Mine { Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue }
+function Get-Mine([string]$N = $name) { Get-NetFirewallRule -DisplayName $N -ErrorAction SilentlyContinue }
+function Test-Rule($Rule) { @($Rule).Count -eq 1 -and "$($Rule[0].Enabled)" -eq 'True' -and "$($Rule[0].Action)" -eq 'Block' -and "$($Rule[0].Direction)" -eq 'Outbound' }
 function ConvertTo-Num([string]$Ip) { $b = ([Net.IPAddress]::Parse($Ip)).GetAddressBytes(); [long]$b[0] * 16777216 + [long]$b[1] * 65536 + [long]$b[2] * 256 + $b[3] }
 function ConvertTo-Ip([long]$N) { '{0}.{1}.{2}.{3}' -f [Math]::Floor($N / 16777216), ([Math]::Floor($N / 65536) % 256), ([Math]::Floor($N / 256) % 256), ($N % 256) }
 # ตัด IP ที่เว้นออกจากทุกวง -> รายการช่วง ; เหลือที่อยู่เดียว = IP เดี่ยว
@@ -84,7 +86,7 @@ function Get-PrinterIps {
 }
 $step = 'read'
 try {
-    if ($Mode -eq 'undo') { $m = @(Get-Mine); $m | Remove-NetFirewallRule; Write-Result "undo removed=$($m.Count)" 0 }
+    if ($Mode -eq 'undo') { $m = @(Get-Mine) + @(Get-Mine $name6); $m | Remove-NetFirewallRule; Write-Result "undo removed=$($m.Count)" 0 }
     $first = "$(Get-Content -LiteralPath $KeysPath -TotalCount 1 -ErrorAction SilentlyContinue)"
     $id = if ($first -match '^\s*(\d{3,})\s') { $Matches[1] } else { '' }
     $via = @(); $cfg = @{}
@@ -120,7 +122,7 @@ try {
     $want = @(Get-Ranges ($keep + $inNet + $via))
     $key = Get-Key $want
     if (-not $want.Count -or $key -match 'bad') { Write-Result "bad-ranges $tail" 2 }
-    if ($have.Count -eq 1 -and "$($have[0].Enabled)" -eq 'True' -and "$($have[0].Action)" -eq 'Block' -and "$($have[0].Direction)" -eq 'Outbound' -and (Get-Key ($have[0] | Get-NetFirewallAddressFilter).RemoteAddress) -eq $key) {
+    if ((Test-Rule $have) -and (Get-Key ($have[0] | Get-NetFirewallAddressFilter).RemoteAddress) -eq $key) {
         $r = 'ok'
     } else {
         $have | Remove-NetFirewallRule
@@ -132,8 +134,20 @@ try {
         }
         $r = 'set'
     }
-    if ($on -lt 3) { Write-Result "$r n=$($want.Count) $tail fw-off" 3 }
-    Write-Result "$r n=$($want.Count) $tail" 0
+    $step = 'apply6'
+    $six = @(Get-Mine $name6)
+    if (-not (Test-Rule $six) -or "$(($six[0] | Get-NetFirewallAddressFilter).RemoteAddress)" -ne $net6) {
+        $six | Remove-NetFirewallRule
+        New-NetFirewallRule -DisplayName $name6 -Direction Outbound -Action Block -Profile Any -Enabled True -Protocol TCP -RemoteAddress $net6 | Out-Null
+        $six = @(Get-Mine $name6)
+        if ($six.Count -ne 1 -or "$(($six[0] | Get-NetFirewallAddressFilter).RemoteAddress)" -ne $net6) {
+            $six | Remove-NetFirewallRule
+            Write-Result "verify6-failed n=$($want.Count) $tail" 2
+        }
+        $r = 'set'
+    }
+    if ($on -lt 3) { Write-Result "$r n=$($want.Count) v6 $tail fw-off" 3 }
+    Write-Result "$r n=$($want.Count) v6 $tail" 0
 } catch {
     Write-Result "error $step line $($_.InvocationInfo.ScriptLineNumber)" 1
 }

@@ -951,8 +951,37 @@ function Get-AgentRestartReason {
 
 # 8b เดิม rotate ทุกวัน (ไฟล์ว่างที่ 8b สร้างเองตอน 10:xx = วันรุ่งขึ้นเก่ากว่าวันนี้เสมอ) -> stop WazuhSvc ทุกวัน = FIM ตั้งต้นใหม่
 # AR log โตช้า (เครื่อง admin ใหญ่สุด 86 KB) -> rotate เฉพาะไฟล์ >= 1 MB
-function Test-ArLogRotateNeeded([long]$Length, [datetime]$LastWrite, [datetime]$Today, [long]$MinBytes = 1MB) {
+# log ที่ถูกเขียนทุกวันไม่มีวัน "เก่ากว่าวันนี้" -> โตไม่จำกัด จึงมีเพดาน MaxBytes ที่หมุนไม่ว่าเขียนล่าสุดวันไหน
+# 5 MB ไม่ใช่ 1 MB: log ที่โต ~0.1 MB/วัน หมุนราว 50 วันครั้งแทนทุก ~10 วัน
+function Test-ArLogRotateNeeded([long]$Length, [datetime]$LastWrite, [datetime]$Today, [long]$MinBytes = 1MB, [long]$MaxBytes = 5MB) {
+    if ($Length -ge $MaxBytes) { return $true }
     return ($Length -gt 0) -and ($Length -ge $MinBytes) -and ($LastWrite.Date -lt $Today.Date)
+}
+
+# เปลี่ยนชื่อแล้วสร้างใหม่ ไม่ใช่ copy + clear: บรรทัดที่เขียนระหว่าง copy กับ clear หายถาวร
+# รอให้ไฟล์นิ่งก่อน: agent ที่เปิดไฟล์อยู่จะทิ้งส่วนที่ยังไม่อ่านเมื่อเห็นว่าไฟล์ถูกแทน (อ่านทุก ~2 วินาที)
+# OpenOrCreate ไม่ใช่ Create: โปรแกรมอื่นอาจสร้างไฟล์และเขียนไปแล้วหลังเปลี่ยนชื่อ ห้ามล้างทับ
+function Move-ArLog([string]$Path, [string]$Archive, [int]$IdleSec = 5, [int]$WaitSec = 30) {
+    $deadline = [datetime]::UtcNow.AddSeconds($WaitSec)
+    while (([datetime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($Path)).TotalSeconds -lt $IdleSec -and [datetime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    [IO.File]::Move($Path, $Archive)
+    try {
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        [IO.File]::Open($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, $share).Dispose()
+    } catch { }
+}
+
+# เก็บตามอายุอย่างเดียวไม่จำกัดพื้นที่: วันที่ log ท่วมไฟล์ใหญ่จะค้าง 90 วัน -> จำกัดรวม 20 MB (ปกติ 90 วัน ~10 MB) ลบเก่าสุดก่อน
+# ไฟล์ล่าสุดที่ยังไม่ครบ 7 วันเก็บไว้แม้เกินเพดาน: log ท่วมคือเหตุที่ต้องเปิดดู
+function Get-ArArchiveOverCap([object[]]$Files, [datetime]$Now, [long]$MaxTotal = 20MB, [int]$KeepNewestDays = 7) {
+    $sum = 0L; $first = $true
+    foreach ($x in @($Files | Where-Object { $_ } | Sort-Object LastWriteTime -Descending)) {
+        $keep = $first -and ($Now - $x.LastWriteTime).TotalDays -lt $KeepNewestDays
+        $first = $false
+        if ($keep -or $sum + $x.Length -le $MaxTotal) { $sum += $x.Length } else { $x }
+    }
 }
 # AGENTRESTART-END
 
@@ -1410,9 +1439,9 @@ function Invoke-Step8-RotateLogs {
 
     # ── 8b. Wazuh active-responses.log rotation ───────────────────────────────────
     # Strategy:
-    #   1. If active-responses.log exists and is NOT from today, rename it to active-responses.log.YYYYMMDD
-    #   2. Delete archived files older than 90 days
-    #   3. The current active-responses.log (today's) is untouched by Wazuh
+    #   1. If active-responses.log is >= 1 MB and NOT from today, or >= 5 MB, rename it to active-responses.log.YYYYMMDD
+    #   2. Delete archived files older than 90 days, then the oldest ones while the archives total more than 20 MB
+    #   3. A smaller log from today is left alone
     $ArDir      = "${env:ProgramFiles(x86)}\ossec-agent\active-response"
     $LiveLog    = Join-Path $ArDir "active-responses.log"
     $TodayStamp = Get-Date -Format "yyyyMMdd"
@@ -1421,7 +1450,7 @@ function Invoke-Step8-RotateLogs {
 
     if (Test-Path $ArDir) {
 
-        # Rotate the live log if it exists and was last written before today
+        # Rotate the live log when Test-ArLogRotateNeeded says so
         if (Test-Path $LiveLog) {
             $LiveItem = Get-Item $LiveLog
 
@@ -1429,35 +1458,27 @@ function Invoke-Step8-RotateLogs {
                 $ArchiveName = "active-responses.log.$((Get-Item $LiveLog).LastWriteTime.ToString('yyyyMMdd'))"
                 $ArchivePath = Join-Path $ArDir $ArchiveName
 
-                # wazuh-agent holds active-responses.log with exclusive write lock (FILE_SHARE_READ only)
-                # Must stop the service to release the lock before rename/truncate
-                $WazuhStopped = $false
-                $WazuhSvc8b = Get-Service -Name "WazuhSvc" -ErrorAction SilentlyContinue
-                if ($WazuhSvc8b -and $WazuhSvc8b.Status -eq 'Running') {
-                    try {
-                        Write-Log "8b: Stopping WazuhSvc to release file lock for rotation..." "INFO"
-                        Stop-Service -Name "WazuhSvc" -Force -ErrorAction Stop
-                        Start-Sleep -Seconds 3
-                        $WazuhStopped = $true
-                    } catch {
-                        Write-Log "8b: Could not stop WazuhSvc: $($_.Exception.Message) - rotation may fail" "WARNING"
-                    }
+                if (Test-Path $ArchivePath) {
+                    $ArchiveName = "$ArchiveName-$(Get-Date -Format 'HHmmss')"
+                    $ArchivePath = Join-Path $ArDir $ArchiveName
                 }
 
+                # Try without touching the agent first: a service stop skips lines not read yet and restarts the FIM baseline
+                $WazuhStopped = $false
                 try {
-                    # Avoid overwriting an existing archive for that date
-                    if (-not (Test-Path $ArchivePath)) {
-                        Rename-Item -Path $LiveLog -NewName $ArchiveName -ErrorAction Stop
-                        Write-Log "8b: Rotated active-responses.log -> $ArchiveName" "SUCCESS"
-                        New-Item -ItemType File -Path $LiveLog -Force -ErrorAction Stop | Out-Null
-                        Write-Log "8b: Created new empty active-responses.log" "INFO"
-                    } else {
-                        # Archive for that date already exists - append content then clear live log
-                        $LiveContent = Get-Content -Path $LiveLog -Raw -ErrorAction Stop
-                        Add-Content -Path $ArchivePath -Value $LiveContent -ErrorAction Stop
-                        Clear-Content -Path $LiveLog -ErrorAction Stop
-                        Write-Log "8b: Appended to existing archive $ArchiveName and cleared live log" "SUCCESS"
+                    try {
+                        Move-ArLog $LiveLog $ArchivePath
+                    } catch {
+                        Write-Log "8b: Log is locked ($($_.Exception.Message)) - stopping WazuhSvc to rotate" "INFO"
+                        $WazuhSvc8b = Get-Service -Name "WazuhSvc" -ErrorAction SilentlyContinue
+                        if ($WazuhSvc8b -and $WazuhSvc8b.Status -eq 'Running') {
+                            $WazuhStopped = $true
+                            Stop-Service -Name "WazuhSvc" -Force -ErrorAction Stop
+                            Start-Sleep -Seconds 3
+                        }
+                        Move-ArLog $LiveLog $ArchivePath
                     }
+                    Write-Log "8b: Rotated active-responses.log -> $ArchiveName (WazuhSvc stopped: $WazuhStopped)" "SUCCESS"
                 } catch {
                     Write-Log "8b: Failed to rotate active-responses.log: $($_.Exception.Message)" "WARNING"
                     $AnyFailed = $true
@@ -1473,16 +1494,22 @@ function Invoke-Step8-RotateLogs {
                     }
                 }
             } else {
-                Write-Log "8b: active-responses.log $($LiveItem.Length) bytes (< 1 MB or from today) - no rotation, WazuhSvc not stopped" "INFO"
+                Write-Log "8b: active-responses.log $($LiveItem.Length) bytes (< 1 MB, or from today and < 5 MB) - no rotation, WazuhSvc not stopped" "INFO"
             }
         } else {
             Write-Log "8b: active-responses.log not found at $LiveLog" "INFO"
         }
 
-        # Delete archived files older than 90 days (pattern: active-responses.log.YYYYMMDD)
+        # Delete archived files older than 90 days or over the total size cap (pattern: active-responses.log.YYYYMMDD[-HHMMSS])
         try {
-            $OldArchives = Get-ChildItem -Path $ArDir -File -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -match '^active-responses\.log\.\d{8}$' -and $_.LastWriteTime -lt $CutoffDate }
+            $AllArchives = @(Get-ChildItem -Path $ArDir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^active-responses\.log\.\d{8}(-\d{6})?$' })
+            $OldArchives = @($AllArchives | Where-Object { $_.LastWriteTime -lt $CutoffDate })
+            $OverCap = @(Get-ArArchiveOverCap @($AllArchives | Where-Object { $_.LastWriteTime -ge $CutoffDate }) (Get-Date))
+            if ($OverCap.Count -gt 0) {
+                Write-Log "8b: Archives exceed the size cap - deleting $($OverCap.Count) not yet $RetentionDays days old: $(($OverCap | ForEach-Object { "$($_.Name)=$([math]::Round($_.Length / 1MB, 1))MB" }) -join ' ')" "WARNING"
+                $OldArchives += $OverCap
+            }
 
             if ($OldArchives -and $OldArchives.Count -gt 0) {
                 $DeleteCount = 0
@@ -1495,7 +1522,7 @@ function Invoke-Step8-RotateLogs {
                         $AnyFailed = $true
                     }
                 }
-                Write-Log "8b: Deleted $DeleteCount archive file(s) older than $RetentionDays days" "SUCCESS"
+                Write-Log "8b: Deleted $DeleteCount archive file(s) (older than $RetentionDays days or over the size cap)" "SUCCESS"
             } else {
                 Write-Log "8b: No archives older than $RetentionDays days found" "INFO"
             }

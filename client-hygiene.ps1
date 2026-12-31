@@ -54,12 +54,13 @@ $PxPins = [ordered]@{
     'proxyware-dfir.ps1'   = '408F658229ECDDE178F4F84CAD5693465433AA095C37679C4F2DEA238394E8D5'
     'proxyware-remove.ps1' = '157ECB8B56D448896AD63567B29C06F8664DF0D73ED42ACC7C400C8CA49F05AD'
 }
-# เป้า = Agents (agent ID) หรือ NameMatch (regex กับชื่อ agent = ทั้งกลุ่ม รวมเครื่องที่ลงใหม่ภายหลัง)
-# งานใหม่ = ไฟล์ใน actions/ + 1 แถว (Id ห้ามซ้ำของเดิม ; แก้สคริปต์แล้วต้องรันใหม่ = เปลี่ยน Id)
+# เป้า = Agents (agent ID) หรือ NameMatch (regex กับชื่อ agent = ทั้งกลุ่ม รวมเครื่องที่ลงใหม่ภายหลัง) ; งานใหม่ = ไฟล์ใน actions/ + 1 แถว (Id ห้ามซ้ำของเดิม ; แก้สคริปต์แล้วต้องรันใหม่ = เปลี่ยน Id)
 $ActMaxTries = 5
 $Actions = @(
     @{ Id = 'apc1'; Agents = @('041', '079', '086'); Daily = $true; File = '20261228-appctl.ps1'; Sha = '41EDB1900DB0477003B00C48CA6DFDF0CC6AAB9DAC92F3255E0557731A373BAF' }   # App Control audit ; แถวแรกเสมอ (การ์ดตัดท้าย) ; ถอน = ใส่ ID ใน $UndoAgents ของสคริปต์
     @{ Id = 'lic1'; NameMatch = '.'; File = '20261229-license.ps1'; Sha = '7CF00B53F1909990CA7BF166CB4A96549AD27403AC8558F19203D6DAB04EE38A' }   # อ่านอย่างเดียว: license Windows / Office ทั้งฟลีต แทน kms1 (user สั่ง 29 ธ.ค. 69) ; อยู่ต้นการ์ดกันถูกตัด ; ข้ามเครื่องผู้ดูแลในไฟล์
+    @{ Id = 'wpsoff1'; Agents = @('135'); File = '20270104-wps-remove.ps1'; Sha = 'D2FEAB7B1877C40F38F516DE20B1F5C9C150632C6EB330E0F5643B0CA4BA4A38' }   # ถอน WPS Office + คืนการเปิดไฟล์ให้ Microsoft Office (user อนุมัติ 31 ธ.ค. 69) ; exit 2 = รอรอบหน้า (เปิดใช้อยู่ / ต้อง login ใหม่)
+    @{ Id = 'svcoff1'; Agents = @('055'); File = '20270104-svc-orphan.ps1'; Sha = '3E0BB448CCDAA746B8F6720F727EDFBEA45ABF87E450330D9E935369FD0B2473' }   # ลบรายการ service ที่ไม่มีตัวไฟล์ + อ่านค่ายกเว้นของ Defender (user อนุมัติ 31 ธ.ค. 69)
     @{ Id = 'wu1'; Agents = @('016', '030', '037', '042', '051', '052', '060', '062', '066', '071', '086', '087', '092', '094', '101', '115', '116', '120', '127', '132', '134', '135', '138', '139', '147', '152', '154'); File = '20261225-wu-assist.ps1'; Sha = '2B58C9D7F4633948D34ADDA75E87566AD91097DA11C62546B75FDE91EA529FCA' }   # เหตุที่ Windows Update ค้าง (อ่าน) + คืน DoSvc / เปิดแจ้งเตือน restart เฉพาะ $FixAgents ในไฟล์
     @{ Id = 'prnfw1'; NameMatch = 'center'; File = '20261215-center-print-fw.ps1'; Sha = 'C5E7874AB6C502D68A03FF66BE92DB08ADE289CA72ECE614F62475C7B2F07EB3' }
     @{ Id = 'av1'; Agents = @('070', '141', '143', '146', '147', '037', '135', '145', '156'); Daily = $true; File = '20261223-av-state.ps1'; Sha = '025FCA9CEE48CFED17073DCFB2E4A5C7A5CB958CE17E79DBDD4F184452999A14' }   # เปิด Defender + ลงฐานข้อมูลเต็ม เฉพาะ $EnforceAgents ในไฟล์ (user อนุมัติ 24 ธ.ค.) ; อยู่ก่อน kms1 เพราะท้ายการ์ดถูกตัด
@@ -79,8 +80,7 @@ $Actions = @(
     @{ Id = 'iso1'; NameMatch = '.'; Daily = $true; File = '20261218-isolate-inbound.ps1'; Sha = 'D514C31C80E5338EE9E414C1D73836C035678CB759B92E6F3C215EB31053B216' }   # Daily = รันทุกรอบ ไม่จด marker ไม่นับครั้ง (ปรับเครื่องให้ตรงค่าที่เปลี่ยนได้)
     @{ Id = 'isoo1'; Agents = @('143', '147', '152'); Daily = $true; File = '20261229-isolate-outbound.ps1'; Sha = '742B1A797735F80B4BEA4C8D243D748A4F9E185FE94D620F1DF0D58F88454A60' }   # ปิดขาออกไปวงเครื่องลูกข่าย เหลือ printer (28 ธ.ค. 69)
     @{ Id = 'dd1'; Agents = @('011', '030', '034', '046'); Daily = $true; File = '20261221-default-deny.ps1'; Sha = 'F7B7EF22B8D468E0E81505E35B7D49D7D8EEBE3D35B5CF944A07CBBF85DB8D29' }   # default-deny pilot : บล็อกขาเข้าจาก IP ที่ไม่มี agent ในวงลูกข่าย (รายการจาก manager) ; ปิดฉุกเฉิน dd_switch.py off
-    # ปิดโฆษณา Windows รายผู้ใช้ (pilot 086/087 ผ่าน 21 ธ.ค.) ; Daily = เก็บผู้ใช้ที่ login ภายหลัง แต่ตั้งให้คนละครั้งเดียว
-    @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'; Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }
+    @{ Id = 'ads1'; NameMatch = '.'; Daily = $true; File = '20261221-ads-off.ps1'; Sha = '8E2C8F800D8D9A5041C8AB10EBAE8ED046DDBF722657766946422AC565E8D0DF' }   # ปิดโฆษณา Windows รายผู้ใช้ (pilot 086/087 ผ่าน 21 ธ.ค.) ; Daily = เก็บผู้ใช้ที่ login ภายหลัง แต่ตั้งให้คนละครั้งเดียว
     @{ Id = 'mac1'; NameMatch = '.'; Daily = $true; File = '20261221-wifi-mac.ps1'; Sha = '01BF93963C280D1189B7378EB5082A20073C006CA2F32B61DC93F9A75675F8BA' }   # ปิด random MAC ของ Wi-Fi หน่วยงาน (ramp อยู่ในไฟล์)
     @{ Id = 'pm1'; Agents = @('018', '026', '031', '037', '081', '120', '135', '137', '156'); Daily = $true; File = '20261222-printmon.ps1'; Sha = 'A1A774FFFDA6BCC691AA78A9008445842F9F0DA8131086BA39638340EE4554AC' }   # PrinterMonitor เครื่องกลาง PC (ไม่รวม 035 laptop) ; token + โค้ดจาก Wazuh group PrintCenter ; ขยายครบ 8 เครื่อง 24 ธ.ค. ; 031 น้องลงเอง 18 ธ.ค. รับช่วง 24 ธ.ค.
 )

@@ -58,6 +58,9 @@ $PxPins = [ordered]@{
 $ActMaxTries = 5
 $Actions = @(
     @{ Id = 'apc1'; Agents = @('041', '079', '086'); Daily = $true; File = '20261228-appctl.ps1'; Sha = '41EDB1900DB0477003B00C48CA6DFDF0CC6AAB9DAC92F3255E0557731A373BAF' }   # App Control audit ; แถวแรกเสมอ (การ์ดตัดท้าย) ; ถอน = ใส่ ID ใน $UndoAgents ของสคริปต์
+    @{ Id = 'dom1'; Agents = @('066'); File = '20270104-domain-trace.ps1'; Sha = 'C29D656E11E08E01FF752DEC3549A3130CE54EBF907C18AEE5C637EAFCCC10D4' }   # อ่านอย่างเดียว: โดเมนที่ firewall บล็อกฝังอยู่ตรงไหนของ browser (user อนุมัติ 1 ม.ค. 70)
+    @{ Id = 'extb2'; NameMatch = '.'; File = '20270104-ext-block.ps1'; Sha = '61DEB0A2832C4BB2FF31C7B26DB0A5D3FEC81D5131E5629970C1E2E799563CC0' }   # บล็อกส่วนขยายมัลแวร์ทุกเครื่อง รวมเครื่องใหม่ (user อนุมัติ 1 ม.ค. 70) ; ถอน = โหมด undo + เปลี่ยน Id
+    @{ Id = 'base1'; Agents = @('011', '056', '087', '103'); Daily = $true; File = '20270104-baseline-1.ps1'; Sha = '4C3F96A69BB9EE9F8E53AFC2FED15AB092AA8DB0793AA6E6B681FBD068B7CF3D' }   # นำร่อง 3 วันทำการ: ปิด AutoRun + บันทึก scheduled task (user อนุมัติ 1 ม.ค. 70)
     @{ Id = 'lic1'; NameMatch = '.'; File = '20261229-license.ps1'; Sha = '7CF00B53F1909990CA7BF166CB4A96549AD27403AC8558F19203D6DAB04EE38A' }   # อ่านอย่างเดียว: license Windows / Office ทั้งฟลีต แทน kms1 (user สั่ง 29 ธ.ค. 69) ; อยู่ต้นการ์ดกันถูกตัด ; ข้ามเครื่องผู้ดูแลในไฟล์
     @{ Id = 'wpsoff1'; Agents = @('135'); File = '20270104-wps-remove.ps1'; Sha = 'D2FEAB7B1877C40F38F516DE20B1F5C9C150632C6EB330E0F5643B0CA4BA4A38' }   # ถอน WPS Office + คืนการเปิดไฟล์ให้ Microsoft Office (user อนุมัติ 31 ธ.ค. 69) ; exit 2 = รอรอบหน้า (เปิดใช้อยู่ / ต้อง login ใหม่)
     @{ Id = 'svcoff1'; Agents = @('055'); File = '20270104-svc-orphan.ps1'; Sha = '3E0BB448CCDAA746B8F6720F727EDFBEA45ABF87E450330D9E935369FD0B2473' }   # ลบรายการ service ที่ไม่มีตัวไฟล์ + อ่านค่ายกเว้นของ Defender (user อนุมัติ 31 ธ.ค. 69)
@@ -68,9 +71,8 @@ $Actions = @(
     @{ Id = 'pup1'; Agents = @('042', '056', '062', '076', '084', '100', '101', '108', '144', '148', '151', '154'); File = '20261224-pup-evidence.ps1'; Sha = '07F1D61B9725E0A190E30ECD2E911ADFD2C873E6C7C51D7EE364BAF9F6A8DED7' }   # อ่านอย่างเดียว: หลักฐานโปรแกรมไม่พึงประสงค์ก่อนถอน
     @{ Id = 'stg1'; Agents = @('023', '027', '041', '045', '046', '063', '084', '121', '138', '143', '145', '154'); File = '20261224-ext-evidence.ps1'; Sha = '3510A9E0CAA37A6C800B220833B2145B417150C0E88C0983B502986EE2A7ECFF' }   # อ่านอย่างเดียว: ส่วนขยาย browser ในรายชื่อมัลแวร์
     @{ Id = 'extb1'; Agents = @('062', '063', '111'); Daily = $true; File = '20261224-ext-filecr.ps1'; Sha = '1B3D3DD294CDF9908A83DA9434AA072C65E3E134E1783168765C2568EC769CF3' }   # บล็อกส่วนขยายชุด FileCR (user อนุมัติ 24 ธ.ค.) ; Daily = เห็น on -> off บนการ์ด
-    @{ Id = 'rmoff1'; Agents = @('033', '034', '036', '038', '042', '044', '051', '053', '082', '085', '107', '114', '115', '117', '118', '136', '146', '147', '153', '156'); Daily = $true; File = '20261224-remote-off.ps1'; Sha = '44A1991A24887610BD7DE85F62E6EB0B5C6D980A6DBA04216EEF5C86C4B6C7C3' }   # ปิด service โปรแกรมรีโมตที่ไม่มีคนใช้ (user อนุมัติ 24 ธ.ค.) ; มีการต่อเข้าใน 90 วัน = ไม่ปิด
+    @{ Id = 'rmoff1'; Agents = @('017', '028', '033', '034', '036', '038', '040', '042', '044', '051', '053', '060', '082', '085', '107', '114', '115', '117', '118', '119', '134', '136', '146', '147', '153', '154', '156', '158'); Daily = $true; File = '20261224-remote-off.ps1'; Sha = '580646A058A61F61A565BA8A5C649ACC16B9258CE0AC8A5D8FA44FEFC960759C' }   # ปิด service โปรแกรมรีโมตที่ไม่มีคนใช้ (user อนุมัติ 24 ธ.ค.) ; มีการต่อเข้าใน 90 วัน = ไม่ปิด
     @{ Id = 'snmp1'; Agents = @('049', '051', '060', '090', '146', '158'); File = '20261227-snmp-off.ps1'; Sha = '879DE0B1773ED896657DBB64B6149CEB4ABB5450730EB744F4FC33755192DCA4' }   # ปิด SNMP ของพอร์ตเครื่องพิมพ์ข้ามวง (firewall บล็อกอยู่แล้ว)
-    @{ Id = 'opera1'; Agents = @('145'); File = '20261228-opera-remove.ps1'; Sha = 'DDFC3959A005252C945D98D1B4308F2E9FA19C53A39F0537AD1E8A9C6BACF054' }   # ถอน Opera (user สั่ง 25 ธ.ค. 69)
     @{ Id = 'pupoff1'; Agents = @('100', '101', '111', '132', '148', '151'); File = '20261228-pup-remove.ps1'; Sha = 'EDE99A58150E05781A58D6689EED04AAF066DD5BED0DB95C9635068211D5E8C6' }   # ถอนโปรแกรมไม่พึงประสงค์ (user อนุมัติ 25 ธ.ค. 69 ; แผนรายเครื่องอยู่ในไฟล์) ; 154 รอผล rvinfo1
     @{ Id = 'wcoff1'; Agents = @('154'); File = '20261228-pup-remove.ps1'; Sha = 'EDE99A58150E05781A58D6689EED04AAF066DD5BED0DB95C9635068211D5E8C6' }   # Web Companion + driver BdDci 2 จังหวะ: รอบแรก exit 2 = รอ Restart ไม่ใช่ล้ม (user อนุมัติ 25 ธ.ค. 69)
     @{ Id = 'rvoff1'; Agents = @('151'); File = '20261229-rv-remove.ps1'; Sha = '4B50181BA5A98A8D5E81BC26131A14C8FD16EBBC245225A785026560615F06E0' }   # ถอน ReasonLabs เครื่องนำร่อง (user อนุมัติ 25 ธ.ค. 69) ; 084 ตามหลังผ่าน , 076 ต้องให้ Defender กลับมาก่อน
@@ -165,7 +167,6 @@ function Backup-RegKey([string]$Key, [string]$Tag) {
     if ($LASTEXITCODE -ne 0) { throw "reg export failed ($LASTEXITCODE) $rk" }
     Write-HyLog "backup $rk -> $f"
 }
-
 # ---------------------------------------------------------------- 1. browser
 function Get-PolicyBlocks($B) {
     $k = Join-Path $RegRoot $B.PolicyKey
@@ -288,7 +289,6 @@ function Invoke-Browser($B) {
     if ($Check) { $act += ' would-trigger' } else { $act += ' trigger=' + (Start-BrowserUpdater $B) }
     $script:Parts.Add("$($B.Name)=$ver $act$user")
 }
-
 # ---------------------------------------------------------------- 2. Windows Update
 # ล็อก = SYSTEM ไม่มีสิทธิ์ SetValue ที่ตัว key หรือมี Deny เขียนให้ SY / BA / Everyone ; อ่าน ACL ไม่ได้ = ล็อก
 # Get-Acl -LiteralPath กับ registry ใน PS 5.1 = "Cannot find path" ทั้งที่ key มี -> อ่านผ่าน .NET (ต้องการแค่ READ_CONTROL)

@@ -31,6 +31,15 @@ $Plan = @{
     '147' = , 'tv'
     '153' = , 'ad'
     '156' = , 'tv'
+    # CVE-2026-125690 ; user อนุมัติ 1 ม.ค. 70 ; 017 028 040 ยังไม่มีผล rmt1 -> Test-RecentUse กันเครื่องที่มีคนใช้
+    '017' = , 'tv'
+    '028' = , 'tv'
+    '040' = , 'tv'
+    '060' = , 'tv'
+    '119' = , 'tv'
+    '134' = , 'tv'
+    '154' = , 'tv'
+    '158' = , 'tv'
 }
 if ($TestPlan) { $Plan = $TestPlan }
 $SvcOf = @{ ad = 'AnyDesk'; tv = 'TeamViewer'; uv = 'UltraViewService'; td = 'ToDesk_Service'; rv = 'RvControlSvc'; hm = 'Hamachi2Svc'; cr = 'chromoting' }

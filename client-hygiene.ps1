@@ -44,8 +44,7 @@ $WuFixFrom       = [datetime]'2026-12-01'
 $WuSvcKeys       = [ordered]@{ wu = 'wuauserv'; medic = 'WaaSMedicSvc'; uso = 'UsoSvc' }
 $WuMedicStart    = $true   # pilot: WaaSMedicSvc Start 4 -> 3 (ค่าเริ่ม Windows ; มีผลหลัง restart)
 # Bright Data SDK: 036 (proxyware เคส ต.ค. 2569 ซ้ำ) / 063 (110012 พ.ย. 2569)
-$ProxywareAgents = @('036', '063')
-$PxRecheckDays   = 7
+$ProxywareAgents = @('036', '063'); $PxRecheckDays = 7
 # = proxyware-SHA256SUMS.txt ของคู่มือใน repo CSOC (proxyware v1.1 2569-11-27) ; test เทียบ 3 ทาง
 $PxPins = [ordered]@{
     'pup-common.ps1'       = '47F1AF31C3CD63D5C860BB5A1339C9B03782E4CF55FF033853361313CF8BEA9E'
@@ -60,6 +59,7 @@ $Actions = @(
     @{ Id = 'dom1'; Agents = @('066'); File = '20270104-domain-trace.ps1'; Sha = 'C29D656E11E08E01FF752DEC3549A3130CE54EBF907C18AEE5C637EAFCCC10D4' }   # อ่านอย่างเดียว: โดเมนที่ firewall บล็อกฝังอยู่ตรงไหนของ browser (user อนุมัติ 1 ม.ค. 70)
     @{ Id = 'extb2'; NameMatch = '.'; File = '20270104-ext-block.ps1'; Sha = '61DEB0A2832C4BB2FF31C7B26DB0A5D3FEC81D5131E5629970C1E2E799563CC0' }   # บล็อกส่วนขยายมัลแวร์ทุกเครื่อง รวมเครื่องใหม่ (user อนุมัติ 1 ม.ค. 70) ; ถอน = โหมด undo + เปลี่ยน Id
     @{ Id = 'extc1'; Agents = @('027', '041', '045', '046', '063', '121', '138', '143', '145', '154'); File = '20270104-ext-block-ytb.ps1'; Sha = '395769118B5975BD5466FA4502100FFCDD18F0FC0FDC05E7455F5AD44D7BBF69' }   # บล็อก Adblock for YouTube ตัวที่เสี่ยง เฉพาะเครื่องที่พบ (user อนุมัติ 1 ม.ค. 70) ; ถอน = โหมด undo + เปลี่ยน Id
+    @{ Id = 'web1'; Agents = @('046', '140'); File = '20270104-web-info.ps1'; Sha = '07278F9B02BB6771730B25013D213D09C6A38F81E7B03B33EC7976C720B41496' }   # อ่านอย่างเดียว: เว็บที่เครื่องเปิดเองมีไว้ทำอะไร มีคนใช้ไหม (CVE-2026-145705)
     @{ Id = 'base1'; Agents = @('011', '056', '087', '103'); Daily = $true; File = '20270104-baseline-1.ps1'; Sha = '4C3F96A69BB9EE9F8E53AFC2FED15AB092AA8DB0793AA6E6B681FBD068B7CF3D' }   # นำร่อง 3 วันทำการ: ปิด AutoRun + บันทึก scheduled task (user อนุมัติ 1 ม.ค. 70)
     @{ Id = 'lic1'; NameMatch = '.'; File = '20261229-license.ps1'; Sha = '7CF00B53F1909990CA7BF166CB4A96549AD27403AC8558F19203D6DAB04EE38A' }   # อ่านอย่างเดียว: license Windows / Office ทั้งฟลีต แทน kms1 (user สั่ง 29 ธ.ค. 69) ; อยู่ต้นการ์ดกันถูกตัด ; ข้ามเครื่องผู้ดูแลในไฟล์
     @{ Id = 'wpsoff1'; Agents = @('135'); File = '20270104-wps-remove.ps1'; Sha = 'D2FEAB7B1877C40F38F516DE20B1F5C9C150632C6EB330E0F5643B0CA4BA4A38' }   # ถอน WPS Office + คืนการเปิดไฟล์ให้ Microsoft Office (user อนุมัติ 31 ธ.ค. 69) ; exit 2 = รอรอบหน้า (เปิดใช้อยู่ / ต้อง login ใหม่)
